@@ -290,14 +290,13 @@ impl Encoder {
     ///
     /// # Errors
     /// [`Error::InvalidInput`] if the configuration is invalid (see
-    /// [`Config::validate`]) or the frame's size, bit depth or chroma format is
-    /// not the configured one; [`Error::Unsupported`] if the compressed header
+    /// [`Config::validate`]), the frame's size, bit depth or chroma format is
+    /// not the configured one, or its planes and data do not hold a picture of
+    /// that size; [`Error::Unsupported`] if the compressed header
     /// would exceed 64 KB.
     ///
     /// # Panics
-    /// If `frame.planes` or `frame.data` holds less than the frame's size
-    /// implies; and, in a build with debug assertions, if the decoder does not
-    /// reproduce the encoder's reconstruction, which would be a bug in this
+    /// In a build with debug assertions, if the decoder does not reproduce the encoder's reconstruction, which would be a bug in this
     /// crate.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
         self.cfg.validate()?;
@@ -311,6 +310,14 @@ impl Encoder {
             return Err(Error::invalid(format!(
                 "frame is {}-bit {:?}, the encoder was configured for {}-bit {:?}",
                 frame.bit_depth, frame.chroma, self.cfg.bit_depth, self.cfg.chroma
+            )));
+        }
+        if !frame.is_whole() {
+            return Err(Error::invalid(format!(
+                "the frame's planes and {} bytes of data do not hold a {}x{} picture",
+                frame.data.len(),
+                frame.width,
+                frame.height
             )));
         }
         let interval = u64::from(self.cfg.keyframe_interval.max(1));
@@ -944,6 +951,20 @@ fn compressed_header(h: &FrameHeader, old: &Probs, new: &Probs) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_without_all_its_samples_is_refused() {
+        let encode = |spoil: fn(&mut Frame)| {
+            let mut frame = Frame::new(17, 9, 8, ChromaFormat::Yuv420);
+            spoil(&mut frame);
+            Encoder::new(Config::new(17, 9)).encode(&frame)
+        };
+        assert!(encode(|_| {}).is_ok());
+        assert!(encode(|f| f.planes.truncate(2)).is_err());
+        assert!(encode(|f| f.data.truncate(f.data.len() - 1)).is_err());
+        assert!(encode(|f| f.planes[1].width -= 1).is_err());
+        assert!(encode(|f| f.planes[2].offset = usize::MAX).is_err());
+    }
 
     fn gradient(w: u32, h: u32, t: u32) -> Frame {
         let mut f = Frame::new(w, h, 8, ChromaFormat::Yuv420);
