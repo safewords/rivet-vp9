@@ -56,7 +56,10 @@ use std::sync::Arc;
 
 use crate::bits::BitWriter;
 use crate::bool_coder::{BoolEncoder, Sink};
-use crate::consts::*;
+use crate::consts::{
+    ALLOW_32X32, EIGHTTAP, GOLDEN_FRAME, KEY_FRAME, LAST_FRAME, MAX_TILE_WIDTH_B64,
+    MIN_TILE_WIDTH_B64, ONLY_4X4, SINGLE_REFERENCE, TX_MODE_SELECT, TX_MODE_TO_BIGGEST_TX_SIZE,
+};
 use crate::decoder::{Decoder, FrameDec, RefFrame};
 use crate::frame::{ChromaFormat, ColorSpace, Frame};
 use crate::header::{FrameHeader, Segmentation};
@@ -137,6 +140,7 @@ pub struct Config {
 impl Config {
     /// Defaults for a `width` x `height` stream: quantiser 64, a key frame
     /// every 60 frames, 16x16 blocks, +-16 pixel motion search.
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         Config {
             width,
@@ -166,14 +170,19 @@ impl Config {
     /// The VP9 profile the settings need: 0 for 8-bit 4:2:0, 1 for 8-bit
     /// 4:2:2 / 4:4:0 / 4:4:4, 2 for 10 / 12-bit 4:2:0, 3 for 10 / 12-bit
     /// with the other chroma formats.
+    #[must_use]
     pub fn profile(&self) -> u8 {
         let high = self.bit_depth > 8;
         let full = self.chroma != ChromaFormat::Yuv420;
-        (high as u8) << 1 | full as u8
+        u8::from(high) << 1 | u8::from(full)
     }
 
     /// Checks the settings; [`Encoder::encode`] refuses to encode with an
     /// invalid configuration and returns this error.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if a setting is out of range, or RGB is asked
+    /// for in anything but 4:4:4.
     pub fn validate(&self) -> Result<()> {
         if self.width == 0 || self.height == 0 || self.width > 65536 || self.height > 65536 {
             return Err(Error::invalid(
@@ -227,9 +236,10 @@ struct Coded {
 impl Encoder {
     /// An encoder for `cfg`. The configuration is checked by the first
     /// [`Encoder::encode`] (or earlier with [`Config::validate`]).
+    #[must_use]
     pub fn new(cfg: Config) -> Self {
         let mut dec = Decoder::new();
-        dec.set_max_pixels(cfg.width as u64 * cfg.height as u64);
+        dec.set_max_pixels(u64::from(cfg.width) * u64::from(cfg.height));
         dec.set_threads(cfg.threads);
         Encoder {
             frames: 0,
@@ -246,6 +256,7 @@ impl Encoder {
     }
 
     /// The configuration.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.cfg
     }
@@ -258,21 +269,36 @@ impl Encoder {
     /// The reconstruction of the last frame encoded: exactly what a decoder
     /// outputs for the last packet (the encoder decodes its own packets to
     /// keep its references). `None` before the first frame.
+    #[must_use]
     pub fn reconstruction(&self) -> Option<&Frame> {
         self.recon.as_ref()
     }
 
     /// The quantiser index (`base_q_idx`) the last frame was coded with.
+    #[must_use]
     pub fn last_quantizer(&self) -> u8 {
         self.last_q
     }
 
     /// Whether the last frame was coded as a key frame.
+    #[must_use]
     pub fn last_was_keyframe(&self) -> bool {
         self.last_was_key
     }
 
     /// Encodes one frame into one packet (a complete VP9 frame).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if the configuration is invalid (see
+    /// [`Config::validate`]) or the frame's size, bit depth or chroma format is
+    /// not the configured one; [`Error::Unsupported`] if the compressed header
+    /// would exceed 64 KB.
+    ///
+    /// # Panics
+    /// If `frame.planes` or `frame.data` holds less than the frame's size
+    /// implies; and, in a build with debug assertions, if the decoder does not
+    /// reproduce the encoder's reconstruction, which would be a bug in this
+    /// crate.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
         self.cfg.validate()?;
         if frame.width != self.cfg.width || frame.height != self.cfg.height {
@@ -287,7 +313,7 @@ impl Encoder {
                 frame.bit_depth, frame.chroma, self.cfg.bit_depth, self.cfg.chroma
             )));
         }
-        let interval = self.cfg.keyframe_interval.max(1) as u64;
+        let interval = u64::from(self.cfg.keyframe_interval.max(1));
         let key = self.force_key || self.frames.is_multiple_of(interval);
         let key = key || self.dec.ref_slot(0).is_none();
         // LAST, GOLDEN and ALTREF are slots 0, 1 and 2.
@@ -297,7 +323,7 @@ impl Encoder {
             [0, 1, 2].map(|i| self.dec.ref_slot(i))
         };
         self.since_key = if key { 0 } else { self.since_key + 1 };
-        let g = self.cfg.golden_interval as u64;
+        let g = u64::from(self.cfg.golden_interval);
         self.refresh_golden = !key && g > 0 && self.since_key.is_multiple_of(g);
         let src = tile::Source::new(frame, &self.header(key, 0));
         let coded = if self.cfg.target_bitrate.is_some() {
@@ -307,7 +333,7 @@ impl Encoder {
             // golden_interval frames: it is coded finer.
             let q = self.cfg.quantizer;
             let q = if self.refresh_golden && q > 0 {
-                ((q as u32 * 3) / 4).max(1) as u8
+                ((u32::from(q) * 3) / 4).max(1) as u8
             } else {
                 q
             };
@@ -547,7 +573,7 @@ impl Encoder {
         if let Some(l) = self.cfg.loop_filter_level {
             return l.min(63);
         }
-        let q = q as u32;
+        let q = u32::from(q);
         if q == 0 {
             0
         } else {
@@ -584,7 +610,7 @@ impl Encoder {
             refresh_frame_flags: if key {
                 0xff
             } else {
-                0x01 | (self.refresh_golden as u8) << 1
+                0x01 | u8::from(self.refresh_golden) << 1
             },
             ref_frame_idx: [0, 1, 2],
             width: w,
@@ -593,7 +619,7 @@ impl Encoder {
             render_height: ht,
             interpolation_filter: EIGHTTAP,
             frame_parallel_decoding_mode: true,
-            base_q_idx: q as i32,
+            base_q_idx: i32::from(q),
             lossless,
             tile_cols_log2,
             frame_is_intra: key,
@@ -624,26 +650,26 @@ impl Encoder {
         }
         let key = h.frame_type == KEY_FRAME;
         w.f(2, 2); // frame_marker
-        w.f(1, h.profile as u32 & 1); // profile_low_bit
-        w.f(1, h.profile as u32 >> 1); // profile_high_bit
+        w.f(1, u32::from(h.profile) & 1); // profile_low_bit
+        w.f(1, u32::from(h.profile) >> 1); // profile_high_bit
         if h.profile == 3 {
             w.f(1, 0); // reserved_zero
         }
         w.f(1, 0); // show_existing_frame
-        w.f(1, h.frame_type as u32);
+        w.f(1, u32::from(h.frame_type));
         w.f(1, 1); // show_frame
-        w.f(1, h.error_resilient_mode as u32);
+        w.f(1, u32::from(h.error_resilient_mode));
         if key {
             w.f(8, 0x49);
             w.f(8, 0x83);
             w.f(8, 0x42);
             // color_config()
             if h.profile >= 2 {
-                w.f(1, (h.bit_depth == 12) as u32); // ten_or_twelve_bit
+                w.f(1, u32::from(h.bit_depth == 12)); // ten_or_twelve_bit
             }
             w.f(3, h.color_space.bits());
             if h.color_space != ColorSpace::Rgb {
-                w.f(1, h.color_range as u32);
+                w.f(1, u32::from(h.color_range));
                 if h.profile == 1 || h.profile == 3 {
                     w.f(1, h.subsampling_x);
                     w.f(1, h.subsampling_y);
@@ -658,14 +684,14 @@ impl Encoder {
         } else {
             // show_frame is 1, so intra_only is not coded; error resilient,
             // so reset_frame_context is not either.
-            w.f(8, h.refresh_frame_flags as u32);
+            w.f(8, u32::from(h.refresh_frame_flags));
             for &idx in &h.ref_frame_idx {
-                w.f(3, idx as u32);
+                w.f(3, u32::from(idx));
                 w.f(1, 0); // ref_frame_sign_bias
             }
             w.f(1, 1); // found_ref: the size of LAST
             w.f(1, 0); // render_and_frame_size_different
-            w.f(1, h.allow_high_precision_mv as u32);
+            w.f(1, u32::from(h.allow_high_precision_mv));
             w.f(1, 0); // is_filter_switchable
             w.f(2, 1); // raw_interpolation_filter: literal_to_type[1] = EIGHTTAP
         }
@@ -675,7 +701,7 @@ impl Encoder {
         }
         w.f(2, 0); // frame_context_idx
         // loop_filter_params()
-        w.f(6, self.loop_filter_level(h.base_q_idx as u8) as u32);
+        w.f(6, u32::from(self.loop_filter_level(h.base_q_idx as u8)));
         w.f(3, 0); // sharpness
         w.f(1, 0); // loop_filter_delta_enabled
         // quantization_params()
@@ -698,7 +724,7 @@ impl Encoder {
     }
 }
 
-/// calc_min_log2_tile_cols and calc_max_log2_tile_cols (7.2.14 / 6.2.14).
+/// `calc_min_log2_tile_cols` and `calc_max_log2_tile_cols` (7.2.14 / 6.2.14).
 fn tile_cols_log2_range(sb64_cols: u32) -> (u32, u32) {
     let mut min_log2 = 0;
     while (MAX_TILE_WIDTH_B64 << min_log2) < sb64_cols {
@@ -732,12 +758,12 @@ struct Pass {
 
 /// Bits of a bool of probability `p` (of a 0): its cost when 0 and when 1.
 fn bool_cost(p: u8) -> (f64, f64) {
-    let p0 = p as f64 / 256.0;
+    let p0 = f64::from(p) / 256.0;
     (-p0.log2(), -(1.0 - p0).log2())
 }
 
-/// The deltaProb whose inv_remap_prob takes `old` to `new` with the
-/// fewest bits, and those bits (the code of decode_term_subexp).
+/// The deltaProb whose `inv_remap_prob` takes `old` to `new` with the
+/// fewest bits, and those bits (the code of `decode_term_subexp`).
 fn best_delta(old: u8, new: u8) -> Option<(u32, f64)> {
     (0..254u32)
         .filter(|&d| crate::header::inv_remap_prob(d, old) == new)
@@ -755,7 +781,7 @@ fn subexp_bits(d: u32) -> f64 {
     }
 }
 
-/// The inverse of decode_term_subexp (6.3.4).
+/// The inverse of `decode_term_subexp` (6.3.4).
 fn write_subexp(e: &mut BoolEncoder, d: u32) {
     if d < 16 {
         e.literal(1, 0);
@@ -779,7 +805,7 @@ fn write_subexp(e: &mut BoolEncoder, d: u32) {
     }
 }
 
-/// The inverse of diff_update_prob (6.3.3).
+/// The inverse of `diff_update_prob` (6.3.3).
 fn write_diff_update(e: &mut BoolEncoder, old: u8, new: u8) {
     match best_delta(old, new) {
         Some((d, _)) if old != new => {
@@ -794,7 +820,7 @@ fn write_diff_update(e: &mut BoolEncoder, old: u8, new: u8) {
 /// The coefficient probabilities worth updating, given how often each of
 /// the first three nodes of every context saw a 0 and a 1. A transform
 /// size's probabilities are updated together or not at all, as its
-/// update_probs flag decides.
+/// `update_probs` flag decides.
 fn updated_coef_probs(old: &Probs, stats: &tile::CoefStats, tx_mode: u8) -> Probs {
     let mut p = old.clone();
     let (no0, _) = bool_cost(252);
@@ -812,12 +838,13 @@ fn updated_coef_probs(old: &Probs, stats: &tile::CoefStats, tx_mode: u8) -> Prob
                             let o = old.coef[tx][i][j][k][l][m];
                             let cost = |q: u8| {
                                 let (z, n) = bool_cost(q);
-                                c0 as f64 * z + c1 as f64 * n
+                                f64::from(c0) * z + f64::from(c1) * n
                             };
                             let mut best = (o, cost(o) + no0);
                             if c0 + c1 > 0 {
-                                let n = (c0 + c1) as u64;
-                                let target = ((c0 as u64 * 256 + n / 2) / n).clamp(1, 255) as u8;
+                                let n = u64::from(c0 + c1);
+                                let target =
+                                    ((u64::from(c0) * 256 + n / 2) / n).clamp(1, 255) as u8;
                                 for q in [
                                     target,
                                     target.saturating_sub(2).max(1),
@@ -847,14 +874,14 @@ fn updated_coef_probs(old: &Probs, stats: &tile::CoefStats, tx_mode: u8) -> Prob
     p
 }
 
-/// compressed_header(): the transform mode, the coefficient probability
+/// `compressed_header()`: the transform mode, the coefficient probability
 /// updates from `old` to `new`, and no other updates.
 fn compressed_header(h: &FrameHeader, old: &Probs, new: &Probs) -> Vec<u8> {
     let mut e = BoolEncoder::new();
     let no = |e: &mut BoolEncoder| e.write(false, 252);
     if !h.lossless {
-        e.literal(2, ALLOW_32X32 as u32);
-        e.literal(1, (h.tx_mode == TX_MODE_SELECT) as u32); // tx_mode_select
+        e.literal(2, u32::from(ALLOW_32X32));
+        e.literal(1, u32::from(h.tx_mode == TX_MODE_SELECT)); // tx_mode_select
         if h.tx_mode == TX_MODE_SELECT {
             // tx_mode_probs(): no updates (8x8: 1 per context, 16x16: 2,
             // 32x32: 3; two contexts each).
@@ -867,7 +894,7 @@ fn compressed_header(h: &FrameHeader, old: &Probs, new: &Probs) -> Vec<u8> {
     let max_tx = TX_MODE_TO_BIGGEST_TX_SIZE[h.tx_mode as usize] as usize;
     for tx in 0..=max_tx {
         let update = old.coef[tx] != new.coef[tx];
-        e.literal(1, update as u32);
+        e.literal(1, u32::from(update));
         if update {
             for i in 0..2 {
                 for j in 0..2 {

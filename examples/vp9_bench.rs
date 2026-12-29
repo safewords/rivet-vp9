@@ -46,18 +46,18 @@ fn vint(d: &[u8], pos: usize, keep_marker: bool) -> Option<(u64, usize)> {
         return None;
     }
     let mut v = if keep_marker {
-        first as u64
+        u64::from(first)
     } else {
-        first as u64 & ((1u64 << (8 - len)) - 1)
+        u64::from(first) & ((1u64 << (8 - len)) - 1)
     };
     for i in 1..len {
-        v = (v << 8) | d[pos + i] as u64;
+        v = (v << 8) | u64::from(d[pos + i]);
     }
     Some((v, len))
 }
 
 /// Just enough Matroska for the test vectors: the first video track's
-/// SimpleBlock / Block payloads.
+/// `SimpleBlock` / `Block` payloads.
 fn webm(d: &[u8], out: &mut Vec<Vec<u8>>, track: &mut Option<u64>) {
     let mut pos = 0;
     while pos < d.len() {
@@ -96,16 +96,15 @@ fn webm(d: &[u8], out: &mut Vec<Vec<u8>>, track: &mut Option<u64>) {
     }
 }
 
-fn new_decoder(_threads: usize) -> vp9::Decoder {
-    #[allow(unused_mut)]
+fn new_decoder(threads: usize) -> vp9::Decoder {
     let mut dec = vp9::Decoder::new();
-    dec.set_threads(_threads); // THREADS
+    dec.set_threads(threads);
     dec
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mode = args.get(1).map(String::as_str).unwrap_or("");
+    let mode = args.get(1).map_or("", String::as_str);
     let threads: usize = arg(&args, "--threads", 0);
     let runs: usize = arg(&args, "--runs", 5);
     match mode {
@@ -131,7 +130,7 @@ fn main() {
                 size.0,
                 size.1,
                 best,
-                frames as f64 / best
+                f64::from(frames) / best
             );
         }
         "enc" => {
@@ -193,10 +192,9 @@ fn main() {
             let mut n = 0;
             for p in &pkts {
                 for f in dec.decode_all(p).expect("decode") {
-                    let (cw, ch) = crop
-                        .split_once('x')
-                        .map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))
-                        .unwrap_or((f.width, f.height));
+                    let (cw, ch) = crop.split_once('x').map_or((f.width, f.height), |(a, b)| {
+                        (a.parse().unwrap(), b.parse().unwrap())
+                    });
                     for pl in 0..3 {
                         let (pw, ph) = if pl == 0 { (cw, ch) } else { (cw / 2, ch / 2) };
                         for y in 0..ph {

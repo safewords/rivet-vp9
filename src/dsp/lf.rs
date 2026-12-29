@@ -31,7 +31,7 @@ pub(crate) fn filter(
     thresh: i32,
     bit_depth: u32,
 ) {
-    let at = |k: isize| -> i32 { buf[(pos as isize + k * step as isize) as usize] as i32 };
+    let at = |k: isize| -> i32 { i32::from(buf[(pos as isize + k * step as isize) as usize]) };
     let q0 = at(0);
     let q1 = at(1);
     let q2 = at(2);
@@ -126,7 +126,7 @@ fn wide(buf: &mut [u16], pos: usize, step: usize, log2_size: u32) {
     let mut s = [0i32; 16];
     // s[k + 8] = sample at offset k, for k in -(n+1)..=n.
     for k in -(n + 1)..=n {
-        s[(k + 8) as usize] = buf[(pos as isize + k * step as isize) as usize] as i32;
+        s[(k + 8) as usize] = i32::from(buf[(pos as isize + k * step as isize) as usize]);
     }
     let mut f = [0i32; 16];
     for i in -n..n {
@@ -195,7 +195,7 @@ pub(crate) fn filter_edges(
             unsafe {
                 super::x86::lf_avx2(
                     buf, stride, x0, y0, vertical, first, n_edges, n_runs, e, bit_depth,
-                )
+                );
             }
         }
         #[cfg(target_arch = "x86_64")]
@@ -204,7 +204,7 @@ pub(crate) fn filter_edges(
             unsafe {
                 super::x86::lf_sse41(
                     buf, stride, x0, y0, vertical, first, n_edges, n_runs, e, bit_depth,
-                )
+                );
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -248,9 +248,9 @@ pub(crate) fn edges_scalar(
                     pos + k * along,
                     step,
                     fs as u8,
-                    e.limit[ed][r] as i32,
-                    e.blimit[ed][r] as i32,
-                    e.thresh[ed][r] as i32,
+                    i32::from(e.limit[ed][r]),
+                    i32::from(e.blimit[ed][r]),
+                    i32::from(e.thresh[ed][r]),
                     bit_depth,
                 );
             }
@@ -325,13 +325,13 @@ fn params<V: V16>(e: &Edges, ed: usize, r: usize, sh: u32) -> Option<LaneParams<
     let lanes = |t: &[[u8; 16]; 16], sh: u32| {
         let mut v = [0i16; 4];
         for (k, x) in v.iter_mut().enumerate().take(V::RUNS) {
-            *x = (t[ed][r + k] as i16) << sh;
+            *x = i16::from(t[ed][r + k]) << sh;
         }
         V::per_run(v)
     };
     let mut f = [0i16; 4];
     for (k, x) in f.iter_mut().enumerate().take(V::RUNS) {
-        *x = fs[k] as i16;
+        *x = i16::from(fs[k]);
     }
     Some(LaneParams {
         fs: V::per_run(f),
@@ -500,7 +500,7 @@ pub(crate) fn edges_simd<V: V16>(
                 };
                 let x = x0 + 4 * ed;
                 // Rows y..y+8, columns x-8..x+8 (or x-4..x+4), transposed.
-                let lo = if p.wide16 { 0 } else { 1 };
+                let lo = usize::from(!p.wide16);
                 for half in lo..2 {
                     let mut t = [V::splat(0); 8];
                     let col = x + 8 * half - 8;

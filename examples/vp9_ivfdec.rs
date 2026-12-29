@@ -1,7 +1,7 @@
 //! Decodes an IVF file to raw planar video (Y, U, V per frame; 16-bit
 //! little-endian samples above 8 bits) and prints each frame's MD5.
 //!
-//! cargo run --release --example vp9_ivfdec -- input.ivf [output.yuv]
+//! `cargo run --release --example vp9_ivfdec -- input.ivf [output.yuv]`
 
 use std::io::Write;
 
@@ -46,7 +46,7 @@ fn md5_hex(data: &[u8]) -> Md5 {
         15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
     let k: Vec<u32> = (0..64)
-        .map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32)
+        .map(|i| ((f64::from(i) + 1.0).sin().abs() * 4294967296.0) as u32)
         .collect();
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
     let mut msg = data.to_vec();

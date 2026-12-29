@@ -1,4 +1,4 @@
-//! The WebM project's VP9 test vectors: every shown frame's MD5 must match.
+//! The `WebM` project's VP9 test vectors: every shown frame's MD5 must match.
 //!
 //! Run `tools/fetch-vectors.sh` first (about 34 MB into tests/vectors/).
 //! Without the download this test reports that it skipped, unless

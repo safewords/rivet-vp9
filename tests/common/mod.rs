@@ -1,13 +1,13 @@
-//! Test support: a minimal WebM (Matroska) block extractor and the test
+//! Test support: a minimal `WebM` (Matroska) block extractor and the test
 //! vector runner. Shared by the integration tests.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
-/// The frames of the first video track of a WebM file, in file order.
+/// The frames of the first video track of a `WebM` file, in file order.
 ///
 /// Just enough EBML for the test vectors: descends Segment, Cluster and
-/// BlockGroup, takes the payload of every SimpleBlock and Block (no
+/// `BlockGroup`, takes the payload of every `SimpleBlock` and `Block` (no
 /// lacing), and skips everything else.
 pub fn webm_frames(data: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
@@ -22,12 +22,12 @@ fn vint(data: &[u8], pos: usize, keep_marker: bool) -> Option<(u64, usize)> {
         return None;
     }
     let mut v = if keep_marker {
-        first as u64
+        u64::from(first)
     } else {
-        (first as u64) & ((1u64 << (8 - len)) - 1)
+        u64::from(first) & ((1u64 << (8 - len)) - 1)
     };
     for i in 1..len {
-        v = (v << 8) | data[pos + i] as u64;
+        v = (v << 8) | u64::from(data[pos + i]);
     }
     Some((v, len))
 }
@@ -74,7 +74,7 @@ fn walk(data: &[u8], out: &mut Vec<Vec<u8>>, track: &mut Option<u64>) {
     }
 }
 
-/// The packets of a test vector (WebM or IVF).
+/// The packets of a test vector (`WebM` or IVF).
 pub fn packets(path: &Path) -> Vec<Vec<u8>> {
     let data = std::fs::read(path).unwrap();
     // By content, not extension: vp90-2-13-largescaling.ivf is WebM.

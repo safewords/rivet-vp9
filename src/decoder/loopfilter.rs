@@ -6,40 +6,43 @@
 #![allow(clippy::needless_range_loop)]
 
 use super::{MiInfo, PlaneBuf};
-use crate::consts::*;
+use crate::consts::{
+    BLOCK_8X8, BLOCK_16X16, INTRA_FRAME, MAX_LOOP_FILTER, MAX_SEGMENTS, MAX_TXSIZE_LOOKUP,
+    NEARESTMV, NEARMV, NEWMV, SEG_LVL_ALT_L, SS_SIZE_LOOKUP, TX_4X4, TX_8X8, TX_16X16,
+};
 use crate::dsp::lf;
 use crate::header::{FrameHeader, LoopFilter, Segmentation};
-use crate::tables::*;
+use crate::tables::{NUM_8X8_HIGH, NUM_8X8_WIDE};
 
-/// LvlLookup[segment_id][ref][mode] (8.8.1).
+/// `LvlLookup[segment_id][ref][mode]` (8.8.1).
 fn lvl_lookup(lf: &LoopFilter, seg: &Segmentation) -> [[[u8; 2]; 4]; MAX_SEGMENTS] {
     let mut out = [[[0u8; 2]; 4]; MAX_SEGMENTS];
     let n_shift = lf.level >> 5;
     for (segment_id, o) in out.iter_mut().enumerate() {
-        let mut lvl_seg = lf.level as i32;
+        let mut lvl_seg = i32::from(lf.level);
         if seg.active(segment_id as u8, SEG_LVL_ALT_L) {
-            let data = seg.feature_data[segment_id][SEG_LVL_ALT_L] as i32;
+            let data = i32::from(seg.feature_data[segment_id][SEG_LVL_ALT_L]);
             lvl_seg = if seg.abs_or_delta_update {
                 data
             } else {
-                data + lf.level as i32
+                data + i32::from(lf.level)
             };
             lvl_seg = lvl_seg.clamp(0, MAX_LOOP_FILTER);
         }
-        if !lf.delta_enabled {
-            for r in o.iter_mut() {
-                *r = [lvl_seg as u8; 2];
-            }
-        } else {
-            let intra = lvl_seg + ((lf.ref_deltas[INTRA_FRAME as usize] as i32) << n_shift);
+        if lf.delta_enabled {
+            let intra = lvl_seg + (i32::from(lf.ref_deltas[INTRA_FRAME as usize]) << n_shift);
             o[0] = [intra.clamp(0, MAX_LOOP_FILTER) as u8; 2];
             for rf in 1..4 {
                 for mode in 0..2 {
                     let inter = lvl_seg
-                        + ((lf.ref_deltas[rf] as i32) << n_shift)
-                        + ((lf.mode_deltas[mode] as i32) << n_shift);
+                        + (i32::from(lf.ref_deltas[rf]) << n_shift)
+                        + (i32::from(lf.mode_deltas[mode]) << n_shift);
                     o[rf][mode] = inter.clamp(0, MAX_LOOP_FILTER) as u8;
                 }
+            }
+        } else {
+            for r in o.iter_mut() {
+                *r = [lvl_seg as u8; 2];
             }
         }
     }
@@ -140,19 +143,13 @@ impl<'a> Ctx<'a> {
         mi_row0: u32,
     ) -> Self {
         let lvl = lvl_lookup(lf, seg);
-        let shift = if lf.sharpness > 4 {
-            2
-        } else if lf.sharpness > 0 {
-            1
-        } else {
-            0
-        };
+        let shift = i32::from(lf.sharpness > 0) + i32::from(lf.sharpness > 4);
         // limit / blimit / thresh per level.
         let mut params = [(0i32, 0i32, 0i32); 64];
         for (l, p) in params.iter_mut().enumerate() {
             let l = l as i32;
             let limit = if lf.sharpness > 0 {
-                (l >> shift).clamp(1, 9 - lf.sharpness as i32)
+                (l >> shift).clamp(1, 9 - i32::from(lf.sharpness))
             } else {
                 (l >> shift).max(1)
             };
@@ -374,6 +371,10 @@ impl BandLinks {
 /// received from band k - 1 through `links` as band k - 1 finishes with
 /// them (see [`filter_bands`]). Returns that copy, filtered, to be written
 /// back over band k - 1's bottom rows; `None` if aborted.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the band's own rows, handed over to the thread that filters them"
+)]
 pub(crate) fn filter_band(
     ctx: &Ctx,
     links: &BandLinks,
@@ -522,7 +523,7 @@ fn superblock(
             let m = &mi[((loop_row - ctx.mi_row0) * mi_cols + loop_col) as usize];
             // Adaptive filter strength (8.8.4).
             let mode = m.y_mode;
-            let mode_type = (mode == NEARESTMV || mode == NEARMV || mode == NEWMV) as usize;
+            let mode_type = usize::from(mode == NEARESTMV || mode == NEARMV || mode == NEWMV);
             let rf = m.ref_frame[0].max(0) as usize;
             let l = lvl[m.segment_id as usize][rf][mode_type];
             if l == 0 {
@@ -548,9 +549,9 @@ fn superblock(
             };
             // Block sizes are powers of two: masks, not divisions.
             let block_mask = if pass == 0 {
-                8 * NUM_8X8_WIDE[sb_size as usize] as u32 - 1
+                8 * u32::from(NUM_8X8_WIDE[sb_size as usize]) - 1
             } else {
-                8 * NUM_8X8_HIGH[sb_size as usize] as u32 - 1
+                8 * u32::from(NUM_8X8_HIGH[sb_size as usize]) - 1
             };
             let coded = m.ref_frame[0] <= INTRA_FRAME || !m.skip;
             for eo in 0..2 {
@@ -562,7 +563,7 @@ fn superblock(
                 let across = if pass == 0 { x } else { y };
                 let is_block_edge = across & block_mask == 0;
                 let tx_edge = ed & ((1 << tx_sz) - 1) == 0;
-                if !is_block_edge && !(tx_edge && coded) {
+                if !(is_block_edge || tx_edge && coded) {
                     continue;
                 }
                 // Filter size (8.8.3).

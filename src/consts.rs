@@ -321,7 +321,7 @@ pub(crate) const TX_SIZE_32_TREE: [i8; 6] = [
 pub(crate) const TX_SIZE_16_TREE: [i8; 4] =
     [-(TX_4X4 as i8), 2, -(TX_8X8 as i8), -(TX_16X16 as i8)];
 pub(crate) const TX_SIZE_8_TREE: [i8; 2] = [-(TX_4X4 as i8), -(TX_8X8 as i8)];
-/// inter_mode_tree; values are `inter_mode` = y_mode - NEARESTMV.
+/// `inter_mode_tree`; values are `inter_mode = y_mode - NEARESTMV`.
 pub(crate) const INTER_MODE_TREE: [i8; 6] = [
     -2, // ZEROMV - NEARESTMV
     2, 0, // NEARESTMV - NEARESTMV
@@ -349,7 +349,7 @@ pub(crate) const MV_FR_TREE: [i8; 6] = [0, 2, -1, 4, -2, -3];
 pub(crate) const TOKEN_TREE: [i8; 20] = [
     0, 2, -1, 4, 6, 10, -2, 8, -3, -4, 12, 14, -5, -6, 16, 18, -7, -8, -9, -10,
 ];
-/// small_token_tree (8.4.3), adapted from index 2.
+/// `small_token_tree` (8.4.3), adapted from index 2.
 pub(crate) const SMALL_TOKEN_TREE: [i8; 6] = [0, 0, 0, 4, -1, -2];
 pub(crate) const BINARY_TREE: [i8; 2] = [0, -1];
 

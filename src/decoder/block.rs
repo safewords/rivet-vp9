@@ -5,17 +5,34 @@ use std::sync::Arc;
 
 use super::{PlaneBuf, PrevMv, RefFrame};
 use crate::bool_coder::BoolDecoder;
-use crate::consts::*;
+use crate::consts::{
+    ADST_DCT, ALTREF_FRAME, BLOCK_8X8, BLOCK_64X64, BLOCK_INVALID, CAT_PROBS,
+    COMPANDED_MVREF_THRESH, COMPOUND_REFERENCE, DC_PRED, DCT_ADST, DCT_DCT, DCT_VAL_CAT6,
+    EXTRA_BITS, GOLDEN_FRAME, INTER_MODE_TREE, INTERP_FILTER_TREE, INTRA_FRAME, INTRA_MODE_TREE,
+    LAST_FRAME, MAX_TXSIZE_LOOKUP, MODE2TXFM_MAP, MV_CLASS_TREE, MV_FR_TREE, MV_JOINT_HNZVNZ,
+    MV_JOINT_HNZVZ, MV_JOINT_HZVNZ, MV_JOINT_TREE, NEARESTMV, NEARMV, NEWMV, NONE, PARTITION_HORZ,
+    PARTITION_NONE, PARTITION_SPLIT, PARTITION_TREE, PARTITION_VERT, REFERENCE_MODE_SELECT,
+    SEG_LVL_REF_FRAME, SEG_LVL_SKIP, SEGMENT_TREE, SINGLE_REFERENCE, SS_SIZE_LOOKUP,
+    SUBSIZE_LOOKUP, SWITCHABLE, TOKEN_TREE, TX_4X4, TX_8X8, TX_16X16, TX_32X32, TX_MODE_SELECT,
+    TX_MODE_TO_BIGGEST_TX_SIZE, TX_SIZE_8_TREE, TX_SIZE_16_TREE, TX_SIZE_32_TREE, ZERO_TOKEN,
+    ZEROMV,
+};
 use crate::header::{FrameHeader, Segmentation};
 use crate::probs::{Counts, Probs};
-use crate::tables::*;
+use crate::tables::{
+    B_HEIGHT_LOG2, B_WIDTH_LOG2, COEFBAND_4X4, COEFBAND_8X8PLUS, COL_SCAN_4X4, COL_SCAN_8X8,
+    COL_SCAN_16X16, DEFAULT_SCAN_4X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32,
+    ENERGY_CLASS, KF_PARTITION_PROBS, KF_UV_MODE_PROBS, KF_Y_MODE_PROBS, MI_WIDTH_LOG2,
+    NUM_4X4_HIGH, NUM_4X4_WIDE, NUM_8X8_HIGH, NUM_8X8_WIDE, PARETO_TABLE, ROW_SCAN_4X4,
+    ROW_SCAN_8X8, ROW_SCAN_16X16, SIZE_GROUP,
+};
 use crate::{Error, Result};
 
 pub(crate) type Mv = [i32; 2];
 
-/// What the frame remembers about each 8x8 position (the Skips, TxSizes,
-/// MiSizes, YModes, SegmentIds, RefFrames, InterpFilters, Mvs, SubMvs and
-/// SubModes arrays of 6.4.4).
+/// What the frame remembers about each 8x8 position (the `Skips`,
+/// `TxSizes`, `MiSizes`, `YModes`, `SegmentIds`, `RefFrames`,
+/// `InterpFilters`, `Mvs`, `SubMvs` and `SubModes` arrays of 6.4.4).
 #[derive(Clone, Copy)]
 pub(crate) struct MiInfo {
     pub mi_size: u8,
@@ -26,7 +43,7 @@ pub(crate) struct MiInfo {
     pub segment_id: u8,
     pub ref_frame: [i8; 2],
     pub interp_filter: u8,
-    /// SubMvs[list][b]; Mvs[list] is `mv[list][3]`.
+    /// `SubMvs[list][b]`; `Mvs[list]` is `mv[list][3]`.
     pub mv: [[Mv; 4]; 2],
 }
 
@@ -48,6 +65,10 @@ impl Default for MiInfo {
 
 /// The state of the block being decoded.
 #[derive(Default, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a syntax element or an availability flag of the specification"
+)]
 pub(crate) struct Block {
     pub mi_row: u32,
     pub mi_col: u32,
@@ -63,6 +84,7 @@ pub(crate) struct Block {
     pub uv_mode: u8,
     pub ref_frame: [i8; 2],
     pub interp_filter: u8,
+    #[allow(clippy::struct_field_names, reason = "the specification's BlockMvs")]
     pub block_mvs: [[Mv; 4]; 2],
     // Neighbours (copies of the MiInfo above and to the left).
     pub above: Option<MiInfo>,
@@ -210,8 +232,10 @@ pub(crate) fn pareto(node: usize, prob: u8) -> u8 {
     if prob & 1 != 0 {
         PARETO_TABLE[x][node - 2]
     } else {
-        ((PARETO_TABLE[x][node - 2] as u32 + PARETO_TABLE[(x + 1).min(127)][node - 2] as u32) >> 1)
-            as u8
+        u32::midpoint(
+            u32::from(PARETO_TABLE[x][node - 2]),
+            u32::from(PARETO_TABLE[(x + 1).min(127)][node - 2]),
+        ) as u8
     }
 }
 
@@ -364,14 +388,14 @@ impl<'a> FrameDec<'a> {
         )
     }
 
-    /// decode_tiles( sz ) (6.4).
+    /// `decode_tiles( sz )` (6.4).
     pub(crate) fn decode_tiles(&mut self, data: &[u8]) -> Result<()> {
         // clear_above_context()
-        for p in self.above_nonzero.iter_mut() {
-            p.iter_mut().for_each(|v| *v = 0);
+        for p in &mut self.above_nonzero {
+            p.fill(0);
         }
-        self.above_partition.iter_mut().for_each(|v| *v = 0);
-        self.above_seg_pred.iter_mut().for_each(|v| *v = 0);
+        self.above_partition.fill(0);
+        self.above_seg_pred.fill(0);
         let (tiles, err) = split_tiles(self.h, data);
         for t in tiles {
             self.decode_one_tile(&t)?;
@@ -379,7 +403,7 @@ impl<'a> FrameDec<'a> {
         err.map_or(Ok(()), Err)
     }
 
-    /// Decodes one tile (its bounds, then decode_tile).
+    /// Decodes one tile (its bounds, then `decode_tile`).
     fn decode_one_tile(&mut self, t: &Tile) -> Result<()> {
         self.mi_row_start = tile_offset(t.row, self.mi_rows, self.h.tile_rows_log2);
         self.mi_row_end = tile_offset(t.row + 1, self.mi_rows, self.h.tile_rows_log2);
@@ -395,11 +419,11 @@ impl<'a> FrameDec<'a> {
         let mut r = self.mi_row_start;
         while r < self.mi_row_end {
             // clear_left_context()
-            for p in self.left_nonzero.iter_mut() {
-                p.iter_mut().for_each(|v| *v = 0);
+            for p in &mut self.left_nonzero {
+                p.fill(0);
             }
-            self.left_partition.iter_mut().for_each(|v| *v = 0);
-            self.left_seg_pred.iter_mut().for_each(|v| *v = 0);
+            self.left_partition.fill(0);
+            self.left_seg_pred.fill(0);
             let mut c = self.mi_col_start;
             while c < self.mi_col_end {
                 if self.rec.is_some() {
@@ -424,13 +448,13 @@ impl<'a> FrameDec<'a> {
         if r >= self.mi_rows || c >= self.mi_cols {
             return Ok(());
         }
-        let num8x8 = NUM_8X8_WIDE[bsize as usize] as u32;
+        let num8x8 = u32::from(NUM_8X8_WIDE[bsize as usize]);
         let half = num8x8 >> 1;
         let has_rows = (r + half) < self.mi_rows;
         let has_cols = (c + half) < self.mi_cols;
         // Partition context.
-        let bsl = MI_WIDTH_LOG2[bsize as usize] as u32;
-        let boffset = MI_WIDTH_LOG2[BLOCK_64X64 as usize] as u32 - bsl;
+        let bsl = u32::from(MI_WIDTH_LOG2[bsize as usize]);
+        let boffset = u32::from(MI_WIDTH_LOG2[BLOCK_64X64 as usize]) - bsl;
         let mut above = 0u8;
         let mut left = 0u8;
         for i in 0..num8x8 {
@@ -439,7 +463,7 @@ impl<'a> FrameDec<'a> {
         }
         let above = (above & (1 << boffset)) != 0;
         let left = (left & (1 << boffset)) != 0;
-        let ctx = (bsl * 4 + left as u32 * 2 + above as u32) as usize;
+        let ctx = (bsl * 4 + u32::from(left) * 2 + u32::from(above)) as usize;
         let probs = if self.h.frame_is_intra {
             KF_PARTITION_PROBS[ctx]
         } else {
@@ -563,8 +587,8 @@ impl<'a> FrameDec<'a> {
             interp_filter: b.interp_filter,
             mv: b.block_mvs,
         };
-        let bh = NUM_8X8_HIGH[subsize as usize] as u32;
-        let bw = NUM_8X8_WIDE[subsize as usize] as u32;
+        let bh = u32::from(NUM_8X8_HIGH[subsize as usize]);
+        let bw = u32::from(NUM_8X8_WIDE[subsize as usize]);
         for y in r..(r + bh).min(self.mi_rows) {
             let row = self.mi_idx(y, c);
             let n = ((c + bw).min(self.mi_cols) - c) as usize;
@@ -635,10 +659,10 @@ impl<'a> FrameDec<'a> {
         if self.seg.active(self.b.segment_id, SEG_LVL_SKIP) {
             self.b.skip = true;
         } else {
-            let ctx = self.b.above.map_or(0, |m| m.skip as usize)
-                + self.b.left.map_or(0, |m| m.skip as usize);
+            let ctx = self.b.above.map_or(0, |m| usize::from(m.skip))
+                + self.b.left.map_or(0, |m| usize::from(m.skip));
             self.b.skip = d.read(self.probs.skip[ctx]);
-            self.counts.skip[ctx][self.b.skip as usize] += 1;
+            self.counts.skip[ctx][usize::from(self.b.skip)] += 1;
         }
     }
 
@@ -663,7 +687,7 @@ impl<'a> FrameDec<'a> {
             if !self.b.avail_u {
                 above = left;
             }
-            let ctx = ((above + left) > max_tx) as usize;
+            let ctx = usize::from((above + left) > max_tx);
             let p = self.probs.tx[max_tx as usize][ctx];
             let tree: &[i8] = match max_tx {
                 TX_32X32 => &TX_SIZE_32_TREE,
@@ -693,8 +717,8 @@ impl<'a> FrameDec<'a> {
     }
 
     fn get_segment_id(&self) -> u8 {
-        let bw = NUM_8X8_WIDE[self.b.mi_size as usize] as u32;
-        let bh = NUM_8X8_HIGH[self.b.mi_size as usize] as u32;
+        let bw = u32::from(NUM_8X8_WIDE[self.b.mi_size as usize]);
+        let bh = u32::from(NUM_8X8_HIGH[self.b.mi_size as usize]);
         let xmis = (self.mi_cols - self.b.mi_col).min(bw);
         let ymis = (self.mi_rows - self.b.mi_row).min(bh);
         let mut seg = 7u8;
@@ -729,10 +753,10 @@ impl<'a> FrameDec<'a> {
             let bw = NUM_8X8_WIDE[self.b.mi_size as usize] as usize;
             let bh = NUM_8X8_HIGH[self.b.mi_size as usize] as usize;
             for i in 0..bw {
-                self.above_seg_pred[self.b.mi_col as usize + i] = pred as u8;
+                self.above_seg_pred[self.b.mi_col as usize + i] = u8::from(pred);
             }
             for i in 0..bh {
-                self.left_seg_pred[self.b.mi_row as usize + i] = pred as u8;
+                self.left_seg_pred[self.b.mi_row as usize + i] = u8::from(pred);
             }
         } else {
             self.b.segment_id = d.tree(&SEGMENT_TREE, |n| self.seg.tree_probs[n]);
@@ -750,7 +774,7 @@ impl<'a> FrameDec<'a> {
     fn read_is_inter(&mut self, d: &mut BoolDecoder) {
         if self.seg.active(self.b.segment_id, SEG_LVL_REF_FRAME) {
             self.b.is_inter = self.seg.feature_data[self.b.segment_id as usize][SEG_LVL_REF_FRAME]
-                != INTRA_FRAME as i16;
+                != i16::from(INTRA_FRAME);
         } else {
             let left_intra = self.left_ref()[0] <= INTRA_FRAME;
             let above_intra = self.above_ref()[0] <= INTRA_FRAME;
@@ -759,15 +783,15 @@ impl<'a> FrameDec<'a> {
                 if left_intra && above_intra {
                     3
                 } else {
-                    (left_intra || above_intra) as usize
+                    usize::from(left_intra || above_intra)
                 }
             } else if au || al {
-                2 * (if au { above_intra } else { left_intra }) as usize
+                2 * usize::from(if au { above_intra } else { left_intra })
             } else {
                 0
             };
             self.b.is_inter = d.read(self.probs.is_inter[ctx]);
-            self.counts.is_inter[ctx][self.b.is_inter as usize] += 1;
+            self.counts.is_inter[ctx][usize::from(self.b.is_inter)] += 1;
         }
     }
 
@@ -859,7 +883,7 @@ impl<'a> FrameDec<'a> {
                 while idx < 2 {
                     self.b.y_mode = NEARESTMV + self.read_inter_mode(d);
                     if self.b.y_mode == NEARESTMV || self.b.y_mode == NEARMV {
-                        for j in 0..1 + is_compound as usize {
+                        for j in 0..=usize::from(is_compound) {
                             self.append_sub8x8_mvs((idy * 2 + idx) as i32, j);
                         }
                     }
@@ -867,7 +891,7 @@ impl<'a> FrameDec<'a> {
                     for y2 in 0..n4h {
                         for x2 in 0..n4w {
                             let block = (idy + y2) * 2 + idx + x2;
-                            for rl in 0..1 + is_compound as usize {
+                            for rl in 0..=usize::from(is_compound) {
                                 self.b.block_mvs[rl][block] = self.b.mv[rl];
                             }
                         }
@@ -878,7 +902,7 @@ impl<'a> FrameDec<'a> {
             }
         } else {
             self.assign_mv(d, is_compound);
-            for rl in 0..1 + is_compound as usize {
+            for rl in 0..=usize::from(is_compound) {
                 self.b.block_mvs[rl] = [self.b.mv[rl]; 4];
             }
         }
@@ -907,7 +931,7 @@ impl<'a> FrameDec<'a> {
         let comp_mode = if self.h.reference_mode == REFERENCE_MODE_SELECT {
             let ctx = self.comp_mode_ctx();
             let v = d.read(self.probs.comp_mode[ctx]);
-            self.counts.comp_mode[ctx][v as usize] += 1;
+            self.counts.comp_mode[ctx][usize::from(v)] += 1;
             if v {
                 COMPOUND_REFERENCE
             } else {
@@ -917,20 +941,20 @@ impl<'a> FrameDec<'a> {
             self.h.reference_mode
         };
         if comp_mode == COMPOUND_REFERENCE {
-            let idx = self.h.ref_frame_sign_bias[self.h.comp_fixed_ref as usize] as usize;
+            let idx = usize::from(self.h.ref_frame_sign_bias[self.h.comp_fixed_ref as usize]);
             let ctx = self.comp_ref_ctx();
             let v = d.read(self.probs.comp_ref[ctx]);
-            self.counts.comp_ref[ctx][v as usize] += 1;
+            self.counts.comp_ref[ctx][usize::from(v)] += 1;
             self.b.ref_frame[idx] = self.h.comp_fixed_ref;
-            self.b.ref_frame[1 - idx] = self.h.comp_var_ref[v as usize];
+            self.b.ref_frame[1 - idx] = self.h.comp_var_ref[usize::from(v)];
         } else {
             let ctx = self.single_ref_p1_ctx();
             let p1 = d.read(self.probs.single_ref[ctx][0]);
-            self.counts.single_ref[ctx][0][p1 as usize] += 1;
+            self.counts.single_ref[ctx][0][usize::from(p1)] += 1;
             if p1 {
                 let ctx = self.single_ref_p2_ctx();
                 let p2 = d.read(self.probs.single_ref[ctx][1]);
-                self.counts.single_ref[ctx][1][p2 as usize] += 1;
+                self.counts.single_ref[ctx][1][usize::from(p2)] += 1;
                 self.b.ref_frame[0] = if p2 { ALTREF_FRAME } else { GOLDEN_FRAME };
             } else {
                 self.b.ref_frame[0] = LAST_FRAME;
@@ -951,23 +975,23 @@ impl<'a> FrameDec<'a> {
         let fixed = self.h.comp_fixed_ref;
         if au && al {
             if a_single && l_single {
-                ((a[0] == fixed) ^ (l[0] == fixed)) as usize
+                usize::from((a[0] == fixed) ^ (l[0] == fixed))
             } else if a_single {
-                2 + (a[0] == fixed || a_intra) as usize
+                2 + usize::from(a[0] == fixed || a_intra)
             } else if l_single {
-                2 + (l[0] == fixed || l_intra) as usize
+                2 + usize::from(l[0] == fixed || l_intra)
             } else {
                 4
             }
         } else if au {
             if a_single {
-                (a[0] == fixed) as usize
+                usize::from(a[0] == fixed)
             } else {
                 3
             }
         } else if al {
             if l_single {
-                (l[0] == fixed) as usize
+                usize::from(l[0] == fixed)
             } else {
                 3
             }
@@ -984,7 +1008,7 @@ impl<'a> FrameDec<'a> {
         let l_single = l[1] <= NONE;
         let a_intra = a[0] <= INTRA_FRAME;
         let l_intra = l[0] <= INTRA_FRAME;
-        let fix_ref_idx = self.h.ref_frame_sign_bias[self.h.comp_fixed_ref as usize] as usize;
+        let fix_ref_idx = usize::from(self.h.ref_frame_sign_bias[self.h.comp_fixed_ref as usize]);
         let var_ref_idx = 1 - fix_ref_idx;
         let var1 = self.h.comp_var_ref[1];
         let var0 = self.h.comp_var_ref[0];
@@ -994,15 +1018,15 @@ impl<'a> FrameDec<'a> {
                 2
             } else if l_intra {
                 if a_single {
-                    1 + 2 * (a[0] != var1) as usize
+                    1 + 2 * usize::from(a[0] != var1)
                 } else {
-                    1 + 2 * (a[var_ref_idx] != var1) as usize
+                    1 + 2 * usize::from(a[var_ref_idx] != var1)
                 }
             } else if a_intra {
                 if l_single {
-                    1 + 2 * (l[0] != var1) as usize
+                    1 + 2 * usize::from(l[0] != var1)
                 } else {
-                    1 + 2 * (l[var_ref_idx] != var1) as usize
+                    1 + 2 * usize::from(l[var_ref_idx] != var1)
                 }
             } else {
                 let vrfa = if a_single { a[0] } else { a[var_ref_idx] };
@@ -1037,17 +1061,17 @@ impl<'a> FrameDec<'a> {
             if a_intra {
                 2
             } else if a_single {
-                3 * (a[0] != var1) as usize
+                3 * usize::from(a[0] != var1)
             } else {
-                4 * (a[var_ref_idx] != var1) as usize
+                4 * usize::from(a[var_ref_idx] != var1)
             }
         } else if al {
             if l_intra {
                 2
             } else if l_single {
-                3 * (l[0] != var1) as usize
+                3 * usize::from(l[0] != var1)
             } else {
-                4 * (l[var_ref_idx] != var1) as usize
+                4 * usize::from(l[var_ref_idx] != var1)
             }
         } else {
             2
@@ -1055,6 +1079,8 @@ impl<'a> FrameDec<'a> {
     }
 
     pub(crate) fn single_ref_p1_ctx(&self) -> usize {
+        const LF: i8 = LAST_FRAME;
+
         let (au, al) = (self.b.avail_u, self.b.avail_l);
         let a = self.above_ref();
         let l = self.left_ref();
@@ -1062,51 +1088,50 @@ impl<'a> FrameDec<'a> {
         let l_single = l[1] <= NONE;
         let a_intra = a[0] <= INTRA_FRAME;
         let l_intra = l[0] <= INTRA_FRAME;
-        const LF: i8 = LAST_FRAME;
         if au && al {
             if a_intra && l_intra {
                 2
             } else if l_intra {
                 if a_single {
-                    4 * (a[0] == LF) as usize
+                    4 * usize::from(a[0] == LF)
                 } else {
-                    1 + (a[0] == LF || a[1] == LF) as usize
+                    1 + usize::from(a[0] == LF || a[1] == LF)
                 }
             } else if a_intra {
                 if l_single {
-                    4 * (l[0] == LF) as usize
+                    4 * usize::from(l[0] == LF)
                 } else {
-                    1 + (l[0] == LF || l[1] == LF) as usize
+                    1 + usize::from(l[0] == LF || l[1] == LF)
                 }
             } else if a_single && l_single {
-                2 * (a[0] == LF) as usize + 2 * (l[0] == LF) as usize
+                2 * usize::from(a[0] == LF) + 2 * usize::from(l[0] == LF)
             } else if !a_single && !l_single {
-                1 + (a[0] == LF || a[1] == LF || l[0] == LF || l[1] == LF) as usize
+                1 + usize::from(a[0] == LF || a[1] == LF || l[0] == LF || l[1] == LF)
             } else {
                 let rfs = if a_single { a[0] } else { l[0] };
                 let crf1 = if a_single { l[0] } else { a[0] };
                 let crf2 = if a_single { l[1] } else { a[1] };
                 if rfs == LF {
-                    3 + (crf1 == LF || crf2 == LF) as usize
+                    3 + usize::from(crf1 == LF || crf2 == LF)
                 } else {
-                    (crf1 == LF || crf2 == LF) as usize
+                    usize::from(crf1 == LF || crf2 == LF)
                 }
             }
         } else if au {
             if a_intra {
                 2
             } else if a_single {
-                4 * (a[0] == LF) as usize
+                4 * usize::from(a[0] == LF)
             } else {
-                1 + (a[0] == LF || a[1] == LF) as usize
+                1 + usize::from(a[0] == LF || a[1] == LF)
             }
         } else if al {
             if l_intra {
                 2
             } else if l_single {
-                4 * (l[0] == LF) as usize
+                4 * usize::from(l[0] == LF)
             } else {
-                1 + (l[0] == LF || l[1] == LF) as usize
+                1 + usize::from(l[0] == LF || l[1] == LF)
             }
         } else {
             2
@@ -1114,6 +1139,10 @@ impl<'a> FrameDec<'a> {
     }
 
     pub(crate) fn single_ref_p2_ctx(&self) -> usize {
+        const LF: i8 = LAST_FRAME;
+        const GF: i8 = GOLDEN_FRAME;
+        const AF: i8 = ALTREF_FRAME;
+
         let (au, al) = (self.b.avail_u, self.b.avail_l);
         let a = self.above_ref();
         let l = self.left_ref();
@@ -1121,9 +1150,6 @@ impl<'a> FrameDec<'a> {
         let l_single = l[1] <= NONE;
         let a_intra = a[0] <= INTRA_FRAME;
         let l_intra = l[0] <= INTRA_FRAME;
-        const LF: i8 = LAST_FRAME;
-        const GF: i8 = GOLDEN_FRAME;
-        const AF: i8 = ALTREF_FRAME;
         if au && al {
             if a_intra && l_intra {
                 2
@@ -1132,34 +1158,34 @@ impl<'a> FrameDec<'a> {
                     if a[0] == LF {
                         3
                     } else {
-                        4 * (a[0] == GF) as usize
+                        4 * usize::from(a[0] == GF)
                     }
                 } else {
-                    1 + 2 * (a[0] == GF || a[1] == GF) as usize
+                    1 + 2 * usize::from(a[0] == GF || a[1] == GF)
                 }
             } else if a_intra {
                 if l_single {
                     if l[0] == LF {
                         3
                     } else {
-                        4 * (l[0] == GF) as usize
+                        4 * usize::from(l[0] == GF)
                     }
                 } else {
-                    1 + 2 * (l[0] == GF || l[1] == GF) as usize
+                    1 + 2 * usize::from(l[0] == GF || l[1] == GF)
                 }
             } else if a_single && l_single {
                 if a[0] == LF && l[0] == LF {
                     3
                 } else if a[0] == LF {
-                    4 * (l[0] == GF) as usize
+                    4 * usize::from(l[0] == GF)
                 } else if l[0] == LF {
-                    4 * (a[0] == GF) as usize
+                    4 * usize::from(a[0] == GF)
                 } else {
-                    2 * (a[0] == GF) as usize + 2 * (l[0] == GF) as usize
+                    2 * usize::from(a[0] == GF) + 2 * usize::from(l[0] == GF)
                 }
             } else if !a_single && !l_single {
                 if a[0] == l[0] && a[1] == l[1] {
-                    3 * (a[0] == GF || a[1] == GF) as usize
+                    3 * usize::from(a[0] == GF || a[1] == GF)
                 } else {
                     2
                 }
@@ -1168,28 +1194,28 @@ impl<'a> FrameDec<'a> {
                 let crf1 = if a_single { l[0] } else { a[0] };
                 let crf2 = if a_single { l[1] } else { a[1] };
                 if rfs == GF {
-                    3 + (crf1 == GF || crf2 == GF) as usize
+                    3 + usize::from(crf1 == GF || crf2 == GF)
                 } else if rfs == AF {
-                    (crf1 == GF || crf2 == GF) as usize
+                    usize::from(crf1 == GF || crf2 == GF)
                 } else {
-                    1 + 2 * (crf1 == GF || crf2 == GF) as usize
+                    1 + 2 * usize::from(crf1 == GF || crf2 == GF)
                 }
             }
         } else if au {
             if a_intra || (a[0] == LF && a_single) {
                 2
             } else if a_single {
-                4 * (a[0] == GF) as usize
+                4 * usize::from(a[0] == GF)
             } else {
-                3 * (a[0] == GF || a[1] == GF) as usize
+                3 * usize::from(a[0] == GF || a[1] == GF)
             }
         } else if al {
             if l_intra || (l[0] == LF && l_single) {
                 2
             } else if l_single {
-                4 * (l[0] == GF) as usize
+                4 * usize::from(l[0] == GF)
             } else {
-                3 * (l[0] == GF || l[1] == GF) as usize
+                3 * usize::from(l[0] == GF || l[1] == GF)
             }
         } else {
             2
@@ -1198,7 +1224,7 @@ impl<'a> FrameDec<'a> {
 
     fn assign_mv(&mut self, d: &mut BoolDecoder, is_compound: bool) {
         self.b.mv[1] = [0, 0];
-        for i in 0..1 + is_compound as usize {
+        for i in 0..=usize::from(is_compound) {
             self.b.mv[i] = match self.b.y_mode {
                 NEWMV => self.read_mv(d, i),
                 NEARESTMV => self.b.nearest_mv[i],
@@ -1226,18 +1252,18 @@ impl<'a> FrameDec<'a> {
 
     fn read_mv_component(&mut self, d: &mut BoolDecoder, comp: usize, use_hp: bool) -> i32 {
         let sign = d.read(self.probs.mv_sign[comp]);
-        self.counts.mv_sign[comp][sign as usize] += 1;
+        self.counts.mv_sign[comp][usize::from(sign)] += 1;
         let pc = self.probs.mv_class[comp];
-        let class = d.tree(&MV_CLASS_TREE, |n| pc[n]) as u32;
+        let class = u32::from(d.tree(&MV_CLASS_TREE, |n| pc[n]));
         self.counts.mv_class[comp][class as usize] += 1;
         let mag = if class == 0 {
-            let c0 = d.read(self.probs.mv_class0_bit[comp]) as i32;
+            let c0 = i32::from(d.read(self.probs.mv_class0_bit[comp]));
             self.counts.mv_class0_bit[comp][c0 as usize] += 1;
             let pf = self.probs.mv_class0_fr[comp][c0 as usize];
-            let fr = d.tree(&MV_FR_TREE, |n| pf[n]) as i32;
+            let fr = i32::from(d.tree(&MV_FR_TREE, |n| pf[n]));
             self.counts.mv_class0_fr[comp][c0 as usize][fr as usize] += 1;
             let hp = if use_hp {
-                d.read(self.probs.mv_class0_hp[comp]) as i32
+                i32::from(d.read(self.probs.mv_class0_hp[comp]))
             } else {
                 1
             };
@@ -1247,15 +1273,15 @@ impl<'a> FrameDec<'a> {
             let mut dd = 0i32;
             for i in 0..class as usize {
                 let bit = d.read(self.probs.mv_bits[comp][i]);
-                self.counts.mv_bits[comp][i][bit as usize] += 1;
-                dd |= (bit as i32) << i;
+                self.counts.mv_bits[comp][i][usize::from(bit)] += 1;
+                dd |= i32::from(bit) << i;
             }
             let mag = 2 << (class + 2);
             let pf = self.probs.mv_fr[comp];
-            let fr = d.tree(&MV_FR_TREE, |n| pf[n]) as i32;
+            let fr = i32::from(d.tree(&MV_FR_TREE, |n| pf[n]));
             self.counts.mv_fr[comp][fr as usize] += 1;
             let hp = if use_hp {
-                d.read(self.probs.mv_hp[comp]) as i32
+                i32::from(d.read(self.probs.mv_hp[comp]))
             } else {
                 1
             };
@@ -1354,8 +1380,8 @@ impl<'a> FrameDec<'a> {
                     let an = &mut self.above_nonzero[plane];
                     let ln = &mut self.left_nonzero[plane];
                     for i in 0..step {
-                        an[(start_x >> 2) + i] = nonzero as u8;
-                        ln[(start_y >> 2) + i] = nonzero as u8;
+                        an[(start_x >> 2) + i] = u8::from(nonzero);
+                        ln[(start_y >> 2) + i] = u8::from(nonzero);
                     }
                     block_idx += 1;
                     x += step;
@@ -1387,7 +1413,7 @@ impl<'a> FrameDec<'a> {
     /// The errors inter prediction (8.5.2.3) would find for the block:
     /// a missing reference, a reference scaled beyond the limits.
     fn check_refs(&self) -> Result<()> {
-        let n = 1 + (self.b.ref_frame[1] > INTRA_FRAME) as usize;
+        let n = 1 + usize::from(self.b.ref_frame[1] > INTRA_FRAME);
         for &rf in &self.b.ref_frame[..n] {
             let r = self.refs[(rf - LAST_FRAME) as usize]
                 .as_ref()
@@ -1497,7 +1523,7 @@ impl<'a> FrameDec<'a> {
         Ok(())
     }
 
-    /// get_uv_tx_size() (6.4.22).
+    /// `get_uv_tx_size()` (6.4.22).
     pub(crate) fn uv_tx_size(&self) -> u8 {
         if self.b.mi_size < BLOCK_8X8 {
             return TX_4X4;
@@ -1507,7 +1533,7 @@ impl<'a> FrameDec<'a> {
         self.b.tx_size.min(MAX_TXSIZE_LOOKUP[uv as usize])
     }
 
-    /// The subsampling get_uv_tx_size and the chroma motion vectors of
+    /// The subsampling `get_uv_tx_size` and the chroma motion vectors of
     /// blocks below 8x8 use: the frame's, or 4:2:0's for a pre-final
     /// profile 1 stream (`FrameHeader::legacy_uv`).
     pub(crate) fn uv_tx_subsampling(&self) -> (usize, usize) {
@@ -1518,7 +1544,7 @@ impl<'a> FrameDec<'a> {
         }
     }
 
-    /// The TxType of get_scan (6.4.25).
+    /// The `TxType` of `get_scan` (6.4.25).
     pub(crate) fn tx_type(&self, plane: usize, tx_sz: u8, block_idx: usize) -> u8 {
         if plane > 0 || tx_sz == TX_32X32 {
             DCT_DCT
@@ -1537,8 +1563,8 @@ impl<'a> FrameDec<'a> {
         }
     }
 
-    /// tokens() (6.4.24): reads the coefficients of one transform block into
-    /// `self.coefs` (in raster order). Returns the end of block and TxType.
+    /// `tokens()` (6.4.24): reads the coefficients of one transform block into
+    /// `self.coefs` (in raster order). Returns the end of block and `TxType`.
     fn tokens(
         &mut self,
         d: &mut BoolDecoder,
@@ -1551,8 +1577,8 @@ impl<'a> FrameDec<'a> {
         let seg_eob = 16usize << (tx_sz << 1);
         let tx_type = self.tx_type(plane, tx_sz, block_idx);
         let scan = scan(tx_sz, tx_type);
-        let ref_type = self.b.is_inter as usize;
-        let ptype = (plane > 0) as usize;
+        let ref_type = usize::from(self.b.is_inter);
+        let ptype = usize::from(plane > 0);
         let txs = tx_sz as usize;
         // Context of the first coefficient.
         let (sx, sy) = if plane > 0 {
@@ -1603,7 +1629,7 @@ impl<'a> FrameDec<'a> {
             if check_eob {
                 let more = d.read(probs[0]);
                 if count {
-                    self.counts.more_coefs[txs][ptype][ref_type][band][ctx][more as usize] += 1;
+                    self.counts.more_coefs[txs][ptype][ref_type][band][ctx][usize::from(more)] += 1;
                 }
                 if !more {
                     break;
@@ -1638,13 +1664,13 @@ fn read_coef(d: &mut BoolDecoder, token: u8, bit_depth: u32) -> i32 {
     let mut coef = base;
     if token == DCT_VAL_CAT6 {
         for e in 0..bit_depth as i32 - 8 {
-            let high = d.read(255) as i32;
+            let high = i32::from(d.read(255));
             coef += high << (5 + bit_depth as i32 - e);
         }
     }
     let probs = CAT_PROBS[cat as usize];
     for e in 0..num_extra {
-        let bit = d.read(probs[e as usize]) as i32;
+        let bit = i32::from(d.read(probs[e as usize]));
         coef += bit << (num_extra - 1 - e);
     }
     coef
@@ -1665,7 +1691,7 @@ fn neighbors(tx_sz: u8, tx_type: u8) -> &'static [[u16; 2]] {
         for txs in 0..4u8 {
             for tx_type in [DCT_DCT, DCT_ADST, ADST_DCT] {
                 let n = 4usize << txs;
-                let log2n = 2 + txs as u32;
+                let log2n = 2 + u32::from(txs);
                 let sc = scan(txs, tx_type);
                 let nb: Vec<[u16; 2]> = sc
                     .iter()
@@ -1698,7 +1724,7 @@ fn neighbors(tx_sz: u8, tx_type: u8) -> &'static [[u16; 2]] {
     &t[tx_sz as usize * 3 + kind(tx_type)]
 }
 
-/// The scan order of get_scan (6.4.25).
+/// The scan order of `get_scan` (6.4.25).
 pub(crate) fn scan(tx_sz: u8, tx_type: u8) -> &'static [u16] {
     match (tx_sz, tx_type) {
         (TX_4X4, ADST_DCT) => &ROW_SCAN_4X4,
@@ -1766,7 +1792,7 @@ pub(crate) fn split_tiles<'d>(h: &FrameHeader, data: &'d [u8]) -> (Vec<Tile<'d>>
 /// symbol counts, and whether every tile's padding was zero.
 pub(crate) type TileData = ([PlaneBuf; 3], Vec<MiInfo>, Box<Counts>, bool);
 
-/// decode_tiles with the tile columns decoded in parallel, on up to
+/// `decode_tiles` with the tile columns decoded in parallel, on up to
 /// `threads` threads: each column by its own [`FrameDec`] over the
 /// column's samples and mode info, all of its tile rows in order. A tile
 /// column reads nothing of another (6.4: availability, motion vector
@@ -1783,11 +1809,12 @@ pub(crate) fn decode_tiles_parallel(
     data: &[u8],
     threads: usize,
 ) -> Result<TileData> {
+    // A column's result, and the index of its tile that failed.
+    type Column = (u32, Result<TileData>, Option<usize>);
+
     let tile_cols = 1usize << h.tile_cols_log2;
     let (tiles, size_err) = split_tiles(h, data);
     let workers = threads.clamp(1, tile_cols);
-    // A column's result, and the index of its tile that failed.
-    type Column = (u32, Result<TileData>, Option<usize>);
     let columns: Vec<Column> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
             .map(|w| {
@@ -1822,7 +1849,7 @@ pub(crate) fn decode_tiles_parallel(
                         }
                         let padding_ok = fd.padding_ok;
                         let (planes, mi) = fd.finish();
-                        out.push((col, res.map(|_| (planes, mi, counts, padding_ok)), failed));
+                        out.push((col, res.map(|()| (planes, mi, counts, padding_ok)), failed));
                     }
                     out
                 })
@@ -1869,7 +1896,7 @@ pub(crate) fn decode_tiles_parallel(
 /// above it its loop filter changed.
 type Band = ([PlaneBuf; 3], Option<[Vec<u16>; 3]>);
 
-/// decode_tiles for a frame of one tile column, with threads: a thread
+/// `decode_tiles` for a frame of one tile column, with threads: a thread
 /// parses (mode info, motion vectors, coefficients) superblock row by row
 /// and hands each row over; the other threads reconstruct the rows - each
 /// its own row of samples - and loop filter them (with `lf`).
@@ -1989,7 +2016,7 @@ pub(crate) fn decode_tiles_pipelined(
             }
             let padding_ok = fd.padding_ok;
             let (_, mi) = fd.finish();
-            res.map(|_| (mi, counts, padding_ok))
+            res.map(|()| (mi, counts, padding_ok))
         });
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -2000,12 +2027,11 @@ pub(crate) fn decode_tiles_pipelined(
                         if k >= bands {
                             break out;
                         }
-                        match band(k) {
-                            Some(b) => out.push((k, b)),
-                            None => {
-                                abort();
-                                break out;
-                            }
+                        if let Some(b) = band(k) {
+                            out.push((k, b));
+                        } else {
+                            abort();
+                            break out;
                         }
                     }
                 })
@@ -2086,14 +2112,14 @@ pub(crate) fn assemble(
     (planes, mi)
 }
 
-/// get_tile_offset (6.4.1).
+/// `get_tile_offset` (6.4.1).
 fn tile_offset(tile_num: u32, mis: u32, log2: u32) -> u32 {
     let sbs = (mis + 7) >> 3;
     let offset = ((tile_num * sbs) >> log2) << 3;
     offset.min(mis)
 }
 
-/// use_mv_hp (6.5.13).
+/// `use_mv_hp` (6.5.13).
 pub(crate) fn use_mv_hp(mv: Mv) -> bool {
     (mv[0].abs() >> 3) < COMPANDED_MVREF_THRESH && (mv[1].abs() >> 3) < COMPANDED_MVREF_THRESH
 }

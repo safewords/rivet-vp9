@@ -12,7 +12,7 @@ mod recon;
 
 use std::sync::Arc;
 
-use crate::consts::*;
+use crate::consts::{KEY_FRAME, SWITCHABLE, TX_MODE_SELECT};
 use crate::frame::{ChromaFormat, Frame};
 use crate::header::{self, FrameHeader, Persistent, ResetContexts};
 use crate::probs::{self, Counts, Probs};
@@ -60,8 +60,8 @@ impl Drop for PlaneBuf {
     }
 }
 
-/// A decoded frame as kept in a reference slot (FrameStore and the
-/// RefFrameWidth / RefSubsampling / RefBitDepth of section 8.10).
+/// A decoded frame as kept in a reference slot (`FrameStore` and the
+/// `RefFrameWidth` / `RefSubsampling` / `RefBitDepth` of section 8.10).
 pub(crate) struct RefFrame {
     pub width: u32,
     pub height: u32,
@@ -107,7 +107,7 @@ impl RefFrame {
 }
 
 /// Motion vector and references of one 8x8 position, kept for the next
-/// frame (PrevMvs / PrevRefFrames).
+/// frame (`PrevMvs` / `PrevRefFrames`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PrevMv {
     pub ref_frame: [i8; 2],
@@ -125,14 +125,14 @@ pub struct Decoder {
     refs: [Option<Arc<RefFrame>>; 8],
     prev_segment_ids: Vec<u8>,
     prev_mvs: Vec<PrevMv>,
-    /// FrameWidth / FrameHeight the last time compute_image_size ran, and
-    /// show_frame then.
+    /// `FrameWidth` / `FrameHeight` the last time `compute_image_size` ran, and
+    /// `show_frame` then.
     last_size: Option<(u32, u32)>,
     last_show_frame: bool,
     frames: u64,
     max_pixels: u64,
     /// The stream sizes chroma transforms as 4:2:0 although it is not
-    /// (FrameHeader::legacy_uv), as its last intra frame showed.
+    /// (`FrameHeader::legacy_uv`), as its last intra frame showed.
     legacy_uv: bool,
     /// Threads to use (0: one per available core).
     threads: usize,
@@ -147,6 +147,7 @@ impl Default for Decoder {
 impl Decoder {
     /// A decoder with no reference frames: the stream must start with a key
     /// frame (or an intra-only frame).
+    #[must_use]
     pub fn new() -> Self {
         Decoder {
             st: Persistent::default(),
@@ -176,6 +177,7 @@ impl Decoder {
     }
 
     /// The number of threads decoding uses.
+    #[must_use]
     pub fn threads(&self) -> usize {
         effective_threads(self.threads)
     }
@@ -190,11 +192,23 @@ impl Decoder {
     /// Decodes one packet (a frame, or a superframe of several). Returns the
     /// frame to show, if the packet shows one; if a superframe shows more
     /// than one, the last is returned ([`Decoder::decode_all`] returns all).
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`] if a frame is damaged, cut short or refers to one
+    /// that was never decoded; [`Error::Unsupported`] if its size is above the
+    /// decoder's limit or it uses a reserved profile. Frames shown earlier in
+    /// the same packet are then not returned.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Option<Frame>> {
         Ok(self.decode_all(packet)?.pop())
     }
 
     /// Decodes one packet and returns every frame it shows, in order.
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`] if a frame is damaged, cut short or refers to one
+    /// that was never decoded; [`Error::Unsupported`] if its size is above the
+    /// decoder's limit or it uses a reserved profile. Frames shown earlier in
+    /// the same packet are then not returned.
     pub fn decode_all(&mut self, packet: &[u8]) -> Result<Vec<Frame>> {
         let mut out = Vec::new();
         for f in superframe::split(packet) {
@@ -211,6 +225,7 @@ impl Decoder {
     }
 
     /// Number of frames decoded so far (shown or not).
+    #[must_use]
     pub fn frames_decoded(&self) -> u64 {
         self.frames
     }
@@ -229,7 +244,7 @@ impl Decoder {
             self.frames += 1;
             return Ok(Some(r.to_frame()));
         }
-        if h.width as u64 * h.height as u64 > self.max_pixels {
+        if u64::from(h.width) * u64::from(h.height) > self.max_pixels {
             return Err(Error::unsupported(format!(
                 "{}x{} is above the decoder's frame size limit",
                 h.width, h.height
@@ -280,7 +295,7 @@ impl Decoder {
         // Probability contexts: setup_past_independence + save_probs.
         match reset {
             ResetContexts::All => {
-                for c in self.contexts.iter_mut() {
+                for c in &mut self.contexts {
                     *c = Probs::default();
                 }
             }
@@ -505,8 +520,8 @@ pub(crate) fn inter_scale(ref_w: u32, ref_h: u32, w: u32, h: u32) -> Option<Scal
         return None;
     }
     Some(Scale {
-        x_scale: ((ref_w as i64) << 14) / w as i64,
-        y_scale: ((ref_h as i64) << 14) / h as i64,
+        x_scale: (i64::from(ref_w) << 14) / i64::from(w),
+        y_scale: (i64::from(ref_h) << 14) / i64::from(h),
     })
 }
 
@@ -528,8 +543,8 @@ impl Scale {
         let luma_y = if chroma { y << ss_y } else { y };
         let frac_x = ((16 * luma_x * self.x_scale) >> 14) & 15;
         let frac_y = ((16 * luma_y * self.y_scale) >> 14) & 15;
-        let dx = ((cmv[1] as i64 * self.x_scale) >> 14) + frac_x;
-        let dy = ((cmv[0] as i64 * self.y_scale) >> 14) + frac_y;
+        let dx = ((i64::from(cmv[1]) * self.x_scale) >> 14) + frac_x;
+        let dy = ((i64::from(cmv[0]) * self.y_scale) >> 14) + frac_y;
         let step_x = (16 * self.x_scale) >> 14;
         let step_y = (16 * self.y_scale) >> 14;
         (

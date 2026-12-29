@@ -18,13 +18,25 @@
 #![allow(clippy::needless_range_loop)]
 
 use crate::bool_coder::{BitCounter, BoolEncoder, Sink};
-use crate::consts::*;
+use crate::consts::{
+    ADST_DCT, ALTREF_FRAME, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_INVALID,
+    CAT_PROBS, DC_PRED, DCT_ADST, DCT_VAL_CAT6, EIGHTTAP, EXTRA_BITS, INTER_MODE_TREE,
+    INTERP_EXTEND, INTRA_FRAME, INTRA_MODE_TREE, LAST_FRAME, MAX_TXSIZE_LOOKUP, MV_CLASS_TREE,
+    MV_FR_TREE, MV_JOINT_TREE, NEARESTMV, NEARMV, NEWMV, NONE, PARTITION_HORZ, PARTITION_NONE,
+    PARTITION_SPLIT, PARTITION_TREE, PARTITION_VERT, SS_SIZE_LOOKUP, SUBSIZE_LOOKUP, TOKEN_TREE,
+    TX_4X4, TX_16X16, TX_32X32, TX_MODE_SELECT, TX_MODE_TO_BIGGEST_TX_SIZE, TX_SIZE_8_TREE,
+    TX_SIZE_16_TREE, TX_SIZE_32_TREE, ZERO_TOKEN, ZEROMV,
+};
 use crate::decoder::block::{Block, Mv, pareto};
 use crate::decoder::{FrameDec, MiInfo, RefFrame};
 use crate::dsp::{inter, pixel};
 use crate::frame::Frame;
 use crate::header::FrameHeader;
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, B_HEIGHT_LOG2, B_WIDTH_LOG2, COEFBAND_4X4, COEFBAND_8X8PLUS, DC_QLOOKUP,
+    ENERGY_CLASS, KF_PARTITION_PROBS, KF_UV_MODE_PROBS, KF_Y_MODE_PROBS, MI_WIDTH_LOG2,
+    NUM_4X4_HIGH, NUM_4X4_WIDE, NUM_8X8_HIGH, NUM_8X8_WIDE, SIZE_GROUP,
+};
 
 use super::Config;
 use super::{fdct, scratch};
@@ -74,7 +86,7 @@ struct TxBlock<'a> {
 /// for those outside the frame. Their coefficients are kept one after the
 /// other. The buffers come from and go back to the [`scratch`] pools.
 struct PlaneCoding {
-    /// (offset in `coefs`, size, tx_type, eob).
+    /// (offset in `coefs`, size, `tx_type`, eob).
     blocks: Vec<Option<(usize, usize, u8, usize)>>,
     coefs: Vec<i32>,
 }
@@ -116,7 +128,7 @@ pub(crate) struct Choice {
     pub uv_mode: u8,
     /// Inter: the motion vector (1/8 sample).
     pub mv: Mv,
-    /// Inter: LAST_FRAME or GOLDEN_FRAME.
+    /// Inter: `LAST_FRAME` or `GOLDEN_FRAME`.
     pub ref_frame: i8,
     pub tx_size: u8,
 }
@@ -251,7 +263,7 @@ fn mv_bits(d: Mv) -> f64 {
         if v == 0 {
             0.0
         } else {
-            3.0 + 2.0 * ((v.unsigned_abs() as f64) / 8.0 + 1.0).log2()
+            3.0 + 2.0 * (f64::from(v.unsigned_abs()) / 8.0 + 1.0).log2()
         }
     };
     2.0 + comp(d[0]) + comp(d[1])
@@ -268,7 +280,7 @@ impl<'a> TileEncoder<'a> {
         // is about 4 and 16 times the 8-bit step, so the multiplier (squared
         // error per bit) scales by 2^(2(BitDepth - 8)) with it, as the
         // squared error itself does.
-        let q = AC_QLOOKUP[bd_index(h)][h.base_q_idx as usize] as f64 / 8.0;
+        let q = f64::from(AC_QLOOKUP[bd_index(h)][h.base_q_idx as usize]) / 8.0;
         let lambda = 0.12 * q * q;
         let effort = match cfg.speed {
             0 => Effort {
@@ -306,7 +318,7 @@ impl<'a> TileEncoder<'a> {
         te
     }
 
-    /// (subsampling_x, subsampling_y) of `plane`.
+    /// (`subsampling_x`, `subsampling_y`) of `plane`.
     fn ss(&self, plane: usize) -> (usize, usize) {
         if plane > 0 {
             (self.h.subsampling_x as usize, self.h.subsampling_y as usize)
@@ -330,11 +342,11 @@ impl<'a> TileEncoder<'a> {
     /// Returns the tile's data.
     pub(crate) fn encode_column(&mut self, fd: &mut FrameDec, tile_col: u32) -> Vec<u8> {
         let h = self.h;
-        for p in fd.above_nonzero.iter_mut() {
-            p.iter_mut().for_each(|v| *v = 0);
+        for p in &mut fd.above_nonzero {
+            p.fill(0);
         }
-        fd.above_partition.iter_mut().for_each(|v| *v = 0);
-        fd.above_seg_pred.iter_mut().for_each(|v| *v = 0);
+        fd.above_partition.fill(0);
+        fd.above_seg_pred.fill(0);
         let search = self.replay.is_none() && self.effort.partition;
         let (start, end) = column_bounds(h, tile_col);
         fd.mi_row_start = 0;
@@ -344,11 +356,11 @@ impl<'a> TileEncoder<'a> {
         let mut e = BoolEncoder::new();
         let mut r = 0;
         while r < h.mi_rows {
-            for p in fd.left_nonzero.iter_mut() {
-                p.iter_mut().for_each(|v| *v = 0);
+            for p in &mut fd.left_nonzero {
+                p.fill(0);
             }
-            fd.left_partition.iter_mut().for_each(|v| *v = 0);
-            fd.left_seg_pred.iter_mut().for_each(|v| *v = 0);
+            fd.left_partition.fill(0);
+            fd.left_seg_pred.fill(0);
             let mut c = fd.mi_col_start;
             while c < fd.mi_col_end {
                 if search {
@@ -502,7 +514,7 @@ impl<'a> TileEncoder<'a> {
         if bsize == BLOCK_8X8 {
             return vec![PARTITION_NONE];
         }
-        let half = NUM_8X8_WIDE[bsize as usize] as u32 >> 1;
+        let half = u32::from(NUM_8X8_WIDE[bsize as usize]) >> 1;
         let has_rows = (r + half) < self.h.mi_rows;
         let has_cols = (c + half) < self.h.mi_cols;
         let ok = |p: u8| self.chroma_ok(SUBSIZE_LOOKUP[p as usize][bsize as usize]);
@@ -533,7 +545,7 @@ impl<'a> TileEncoder<'a> {
         if r >= self.h.mi_rows || c >= self.h.mi_cols {
             return (0.0, Vec::new());
         }
-        let n8 = NUM_8X8_WIDE[bsize as usize] as u32;
+        let n8 = u32::from(NUM_8X8_WIDE[bsize as usize]);
         let cands = self.candidates(r, c, bsize);
         let pre = (cands.len() > 1).then(|| self.snapshot(fd, r, c, n8, n8));
         let mut best: Option<(f64, Vec<Decision>, Option<Snap>)> = None;
@@ -592,11 +604,11 @@ impl<'a> TileEncoder<'a> {
         partition: u8,
     ) {
         let h = self.h;
-        let num8x8 = NUM_8X8_WIDE[bsize as usize] as u32;
+        let num8x8 = u32::from(NUM_8X8_WIDE[bsize as usize]);
         let half = num8x8 >> 1;
         let has_rows = (r + half) < h.mi_rows;
         let has_cols = (c + half) < h.mi_cols;
-        let bsl = MI_WIDTH_LOG2[bsize as usize] as u32;
+        let bsl = u32::from(MI_WIDTH_LOG2[bsize as usize]);
         let boffset = 3 - bsl;
         let mut above = 0u8;
         let mut left = 0u8;
@@ -604,8 +616,9 @@ impl<'a> TileEncoder<'a> {
             above |= fd.above_partition[(c + i) as usize];
             left |= fd.left_partition[(r + i) as usize];
         }
-        let ctx = (bsl * 4 + (((left >> boffset) & 1) as u32) * 2 + ((above >> boffset) & 1) as u32)
-            as usize;
+        let ctx = (bsl * 4
+            + u32::from((left >> boffset) & 1) * 2
+            + u32::from((above >> boffset) & 1)) as usize;
         let probs = if h.frame_is_intra {
             KF_PARTITION_PROBS[ctx]
         } else {
@@ -635,7 +648,7 @@ impl<'a> TileEncoder<'a> {
         if r >= h.mi_rows || c >= h.mi_cols {
             return;
         }
-        let num8x8 = NUM_8X8_WIDE[bsize as usize] as u32;
+        let num8x8 = u32::from(NUM_8X8_WIDE[bsize as usize]);
         let half = num8x8 >> 1;
         let has_rows = (r + half) < h.mi_rows;
         let has_cols = (c + half) < h.mi_cols;
@@ -761,7 +774,7 @@ impl<'a> TileEncoder<'a> {
         let (sx, sy) = self.ss(plane);
         let max_x = (h.mi_cols as usize * 8) >> sx;
         let max_y = (h.mi_rows as usize * 8) >> sy;
-        let n = 2 + tx_sz as u32;
+        let n = 2 + u32::from(tx_sz);
         let n0 = 1usize << n;
         let q = fd_q(h, plane);
         let dq_denom = if tx_sz == TX_32X32 { 2 } else { 1 };
@@ -802,7 +815,7 @@ impl<'a> TileEncoder<'a> {
                             let br = &b.data[b.at(start_x, start_y + i)..][..n0];
                             for ((r, &a), &p) in res[i * n0..i * n0 + n0].iter_mut().zip(sr).zip(br)
                             {
-                                *r = (a as i32 - p as i32) as i16;
+                                *r = (i32::from(a) - i32::from(p)) as i16;
                             }
                         }
                     }
@@ -994,8 +1007,8 @@ impl<'a> TileEncoder<'a> {
     /// The range of motion vectors (1/8 units, even) the decoder will not
     /// clamp for the luma of this block.
     fn mv_bounds(&self, fd: &FrameDec) -> (i32, i32, i32, i32) {
-        let bh = NUM_8X8_HIGH[fd.b.mi_size as usize] as i32;
-        let bw = NUM_8X8_WIDE[fd.b.mi_size as usize] as i32;
+        let bh = i32::from(NUM_8X8_HIGH[fd.b.mi_size as usize]);
+        let bw = i32::from(NUM_8X8_WIDE[fd.b.mi_size as usize]);
         let (r, c) = (fd.b.mi_row as i32, fd.b.mi_col as i32);
         let range = self.cfg.search_range as i32 * 8;
         let top = (-(r * 8 * 8) - (INTERP_EXTEND + bh * 8) * 8 + 8).max(-range);
@@ -1028,7 +1041,7 @@ impl<'a> TileEncoder<'a> {
         // Whole pixels.
         let mut best = ([0i32; 2], f64::MAX);
         let mut starts = vec![[0, 0], fd.b.nearest_mv[0], fd.b.near_mv[0]];
-        for s in starts.iter_mut() {
+        for s in &mut starts {
             *s = [(s[0] + 4).div_euclid(8) * 8, (s[1] + 4).div_euclid(8) * 8];
         }
         for s in starts {
@@ -1094,14 +1107,14 @@ impl<'a> TileEncoder<'a> {
         best.0
     }
 
-    fn inter_mode_bits(&self, fd: &FrameDec, y_mode: u8) -> f64 {
+    fn inter_mode_bits(fd: &FrameDec, y_mode: u8) -> f64 {
         let ctx = fd.b.mode_context[fd.b.ref_frame[0] as usize] as usize;
         let p = fd.probs.inter_mode[ctx];
         tree_bits(&INTER_MODE_TREE, y_mode - NEARESTMV, |n| p[n])
     }
 
-    /// The bits of the single reference `rf` (read_ref_frames).
-    fn ref_bits(&self, fd: &FrameDec, rf: i8) -> f64 {
+    /// The bits of the single reference `rf` (`read_ref_frames`).
+    fn ref_bits(fd: &FrameDec, rf: i8) -> f64 {
         let mut c = BitCounter::default();
         write_single_ref(&mut c, fd, rf);
         c.bits
@@ -1114,7 +1127,7 @@ impl<'a> TileEncoder<'a> {
         fd.b.is_inter = true;
         fd.find_best_ref_mvs(0);
         let searched = self.motion_search(fd, ri);
-        let rbits = self.ref_bits(fd, fd.b.ref_frame[0]);
+        let rbits = Self::ref_bits(fd, fd.b.ref_frame[0]);
         let w = 8 * NUM_8X8_WIDE[fd.b.mi_size as usize] as usize;
         let h = 8 * NUM_8X8_HIGH[fd.b.mi_size as usize] as usize;
         let (top, bottom, left, right) = self.mv_bounds(fd);
@@ -1136,7 +1149,7 @@ impl<'a> TileEncoder<'a> {
                 // would not be the prediction's.
                 continue;
             }
-            let mut bits = self.inter_mode_bits(fd, mode) + rbits;
+            let mut bits = Self::inter_mode_bits(fd, mode) + rbits;
             if mode == NEWMV {
                 bits += mv_bits([mv[0] - fd.b.best_mv[0][0], mv[1] - fd.b.best_mv[0][1]]);
             }
@@ -1228,8 +1241,8 @@ impl<'a> TileEncoder<'a> {
         if cands.len() == 1 {
             return cands[0];
         }
-        let bw8 = NUM_8X8_WIDE[bsize as usize] as u32;
-        let bh8 = NUM_8X8_HIGH[bsize as usize] as u32;
+        let bw8 = u32::from(NUM_8X8_WIDE[bsize as usize]);
+        let bh8 = u32::from(NUM_8X8_HIGH[bsize as usize]);
         let pre = self.snapshot(fd, r, c, bw8, bh8);
         let record = std::mem::replace(&mut self.record, false);
         let mut best = (cands[0], f64::MAX);
@@ -1291,8 +1304,8 @@ impl<'a> TileEncoder<'a> {
         let avail_u = fd.b.avail_u;
         let avail_l = fd.b.avail_l;
         // Mode info.
-        let skip_ctx =
-            fd.b.above.map_or(0, |m| m.skip as usize) + fd.b.left.map_or(0, |m| m.skip as usize);
+        let skip_ctx = fd.b.above.map_or(0, |m| usize::from(m.skip))
+            + fd.b.left.map_or(0, |m| usize::from(m.skip));
         e.write(skip, fd.probs.skip[skip_ctx]);
         if self.h.frame_is_intra {
             write_tx_size(e, fd, true);
@@ -1310,10 +1323,10 @@ impl<'a> TileEncoder<'a> {
                 if left_intra && above_intra {
                     3
                 } else {
-                    (left_intra || above_intra) as usize
+                    usize::from(left_intra || above_intra)
                 }
             } else if avail_u || avail_l {
-                2 * (if avail_u { above_intra } else { left_intra }) as usize
+                2 * usize::from(if avail_u { above_intra } else { left_intra })
             } else {
                 0
             };
@@ -1374,8 +1387,8 @@ impl<'a> TileEncoder<'a> {
                     nonzero = tb.eob > 0;
                 }
                 for i in 0..step {
-                    fd.above_nonzero[plane][(start_x >> 2) + i] = nonzero as u8;
-                    fd.left_nonzero[plane][(start_y >> 2) + i] = nonzero as u8;
+                    fd.above_nonzero[plane][(start_x >> 2) + i] = u8::from(nonzero);
+                    fd.left_nonzero[plane][(start_y >> 2) + i] = u8::from(nonzero);
                 }
             }
         }
@@ -1392,8 +1405,8 @@ impl<'a> TileEncoder<'a> {
             interp_filter: b.interp_filter,
             mv: b.block_mvs,
         };
-        let bh = NUM_8X8_HIGH[bsize as usize] as u32;
-        let bw = NUM_8X8_WIDE[bsize as usize] as u32;
+        let bh = u32::from(NUM_8X8_HIGH[bsize as usize]);
+        let bw = u32::from(NUM_8X8_WIDE[bsize as usize]);
         for y in r..(r + bh).min(self.h.mi_rows) {
             for x in c..(c + bw).min(self.h.mi_cols) {
                 let at = fd.mi_idx(y, x);
@@ -1431,7 +1444,7 @@ fn coef_bits(v: i32) -> f64 {
                 if m == 0 {
                     1.5
                 } else {
-                    3.0 + 2.0 * (1.0 + m as f64).log2()
+                    3.0 + 2.0 * (1.0 + f64::from(m)).log2()
                 }
             })
             .collect()
@@ -1439,11 +1452,11 @@ fn coef_bits(v: i32) -> f64 {
     let m = v.unsigned_abs();
     match t.get(m as usize) {
         Some(&b) => b,
-        None => 3.0 + 2.0 * (1.0 + m as f64).log2(),
+        None => 3.0 + 2.0 * (1.0 + f64::from(m)).log2(),
     }
 }
 
-/// The mode info columns of tile column `tile_col` (get_tile_offset).
+/// The mode info columns of tile column `tile_col` (`get_tile_offset`).
 pub(crate) fn column_bounds(h: &FrameHeader, tile_col: u32) -> (u32, u32) {
     let off = |n: u32| {
         let sbs = h.mi_cols.div_ceil(8);
@@ -1476,8 +1489,8 @@ fn scan_for(tx_sz: u8, tx_type: u8) -> &'static [u16] {
     crate::decoder::block::scan(tx_sz, tx_type)
 }
 
-/// read_ref_frames()'s inverse for a single reference `rf` (the frame's
-/// reference mode is SINGLE_REFERENCE).
+/// `read_ref_frames()`'s inverse for a single reference `rf` (the frame's
+/// reference mode is `SINGLE_REFERENCE`).
 fn write_single_ref(e: &mut impl Sink, fd: &FrameDec, rf: i8) {
     let ctx = fd.single_ref_p1_ctx();
     e.write(rf != LAST_FRAME, fd.probs.single_ref[ctx][0]);
@@ -1487,7 +1500,7 @@ fn write_single_ref(e: &mut impl Sink, fd: &FrameDec, rf: i8) {
     }
 }
 
-/// The inverse of read_tx_size (6.4.10) for the current block.
+/// The inverse of `read_tx_size` (6.4.10) for the current block.
 fn write_tx_size(e: &mut impl Sink, fd: &FrameDec, allow_select: bool) {
     let max_tx = MAX_TXSIZE_LOOKUP[fd.b.mi_size as usize];
     if !(allow_select && fd.h.tx_mode == TX_MODE_SELECT && fd.b.mi_size >= BLOCK_8X8) {
@@ -1511,7 +1524,7 @@ fn write_tx_size(e: &mut impl Sink, fd: &FrameDec, allow_select: bool) {
     if !fd.b.avail_u {
         above = left;
     }
-    let ctx = ((above + left) > max_tx) as usize;
+    let ctx = usize::from((above + left) > max_tx);
     let p = fd.probs.tx[max_tx as usize][ctx];
     let tree: &[i8] = match max_tx {
         TX_32X32 => &TX_SIZE_32_TREE,
@@ -1521,7 +1534,7 @@ fn write_tx_size(e: &mut impl Sink, fd: &FrameDec, allow_select: bool) {
     e.tree(tree, fd.b.tx_size, |n| p[n]);
 }
 
-/// The inverse of tokens() (6.4.24): the same contexts, writing.
+/// The inverse of `tokens()` (6.4.24): the same contexts, writing.
 #[allow(clippy::too_many_arguments)]
 fn write_tokens(
     e: &mut impl Sink,
@@ -1535,8 +1548,8 @@ fn write_tokens(
 ) {
     let scan = scan_for(tx_sz, tb.tx_type);
     let seg_eob = 16usize << (tx_sz << 1);
-    let ref_type = fd.b.is_inter as usize;
-    let ptype = (plane > 0) as usize;
+    let ref_type = usize::from(fd.b.is_inter);
+    let ptype = usize::from(plane > 0);
     let txs = tx_sz as usize;
     let (sx, sy) = if plane > 0 {
         (fd.ss_x, fd.ss_y)
@@ -1559,7 +1572,7 @@ fn write_tokens(
     }
     let mut ctx = (above + left) as usize;
     let n = 4usize << tx_sz;
-    let log2n = 2 + tx_sz as u32;
+    let log2n = 2 + u32::from(tx_sz);
     let mut check_eob = true;
     let mut c = 0;
     while c < seg_eob {
@@ -1594,7 +1607,7 @@ fn write_tokens(
         if check_eob {
             let more = c < tb.eob;
             if let Some(st) = st.as_deref_mut() {
-                st[0][more as usize] += 1;
+                st[0][usize::from(more)] += 1;
             }
             e.write(more, probs[0]);
             if !more {
@@ -1613,9 +1626,9 @@ fn write_tokens(
             _ => 10,
         };
         if let Some(st) = st {
-            st[1][(token != ZERO_TOKEN) as usize] += 1;
+            st[1][usize::from(token != ZERO_TOKEN)] += 1;
             if token != ZERO_TOKEN {
-                st[2][(token > 1) as usize] += 1;
+                st[2][usize::from(token > 1)] += 1;
             }
         }
         e.tree(&TOKEN_TREE, token, |node| {
@@ -1648,10 +1661,10 @@ fn write_tokens(
     }
 }
 
-/// read_mv's inverse for a difference `d` (both components even: no high
+/// `read_mv`'s inverse for a difference `d` (both components even: no high
 /// precision).
 fn write_mv(e: &mut impl Sink, fd: &FrameDec, d: Mv) {
-    let joint = (((d[0] != 0) as u8) << 1) | (d[1] != 0) as u8;
+    let joint = (u8::from(d[0] != 0) << 1) | u8::from(d[1] != 0);
     let p = fd.probs.mv_joint;
     e.tree(&MV_JOINT_TREE, joint, |n| p[n]);
     for comp in 0..2 {
@@ -1661,11 +1674,7 @@ fn write_mv(e: &mut impl Sink, fd: &FrameDec, d: Mv) {
         }
         e.write(v < 0, fd.probs.mv_sign[comp]);
         let z = v.unsigned_abs() - 1;
-        let class = if z < 16 {
-            0
-        } else {
-            (31 - (z >> 3).leading_zeros()) as u8
-        };
+        let class = if z < 16 { 0 } else { (z >> 3).ilog2() as u8 };
         let pc = fd.probs.mv_class[comp];
         e.tree(&MV_CLASS_TREE, class, |n| pc[n]);
         if class == 0 {

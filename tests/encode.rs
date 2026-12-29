@@ -12,11 +12,11 @@ fn psnr(a: &Frame, b: &Frame, plane: usize) -> f64 {
     let mut se = 0.0;
     for y in 0..pl.height {
         for x in 0..pl.width {
-            se += (a.sample(plane, x, y) as f64 - b.sample(plane, x, y) as f64).powi(2);
+            se += (f64::from(a.sample(plane, x, y)) - f64::from(b.sample(plane, x, y))).powi(2);
         }
     }
-    let mse = se / (pl.width * pl.height) as f64;
-    let peak = ((1u32 << a.bit_depth) - 1) as f64;
+    let mse = se / f64::from(pl.width * pl.height);
+    let peak = f64::from((1u32 << a.bit_depth) - 1);
     if mse == 0.0 {
         f64::INFINITY
     } else {
@@ -49,11 +49,11 @@ fn convert(f: &Frame, bit_depth: u32, chroma: ChromaFormat) -> Frame {
                     ((x << sx) >> 1, (y << sy) >> 1)
                 };
                 let at = |dx: u32, dy: u32| {
-                    f.sample(
+                    u32::from(f.sample(
                         p,
                         (fx + dx).min(src.width - 1),
                         (fy + dy).min(src.height - 1),
-                    ) as u32
+                    ))
                 };
                 let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
                 let v = (sum << (bit_depth - 8)) >> 2;
@@ -64,8 +64,8 @@ fn convert(f: &Frame, bit_depth: u32, chroma: ChromaFormat) -> Frame {
     g
 }
 
-/// The profile in a frame's first byte (frame_marker, profile_low_bit,
-/// profile_high_bit).
+/// The profile in a frame's first byte (`frame_marker`, `profile_low_bit`,
+/// `profile_high_bit`).
 fn profile_of(packet: &[u8]) -> u8 {
     ((packet[0] >> 5) & 1) | (((packet[0] >> 4) & 1) << 1)
 }
@@ -90,8 +90,9 @@ fn synthetic(w: u32, h: u32, t: u32) -> Frame {
                 // Luma pans 2 samples a frame, chroma (half resolution) 1.
                 let xs = if p == 0 { x + 2 * t } else { x + t };
                 let v = if p == 0 {
-                    let ring = ((xs as f64 - 20.0).hypot(y as f64 - 14.0) / 3.0).sin() * 50.0;
-                    (110.0 + ring + ((xs * 7 + y * 3) % 23) as f64) as u16
+                    let ring =
+                        ((f64::from(xs) - 20.0).hypot(f64::from(y) - 14.0) / 3.0).sin() * 50.0;
+                    (110.0 + ring + f64::from((xs * 7 + y * 3) % 23)) as u16
                 } else {
                     (90 + (xs * 2 + y + p as u32 * 17) % 60) as u16
                 };
@@ -534,10 +535,10 @@ fn bd_rate(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     let n = 200;
     let mut d = 0.0;
     for k in 0..=n {
-        let p = lo + (hi - lo) * k as f64 / n as f64;
+        let p = lo + (hi - lo) * f64::from(k) / f64::from(n);
         d += at(&cb, p) - at(&ca, p);
     }
-    ((d / (n + 1) as f64).exp() - 1.0) * 100.0
+    ((d / f64::from(n + 1)).exp() - 1.0) * 100.0
 }
 
 #[test]

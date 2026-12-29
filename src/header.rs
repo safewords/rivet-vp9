@@ -5,10 +5,15 @@
 
 use crate::bits::BitReader;
 use crate::bool_coder::BoolDecoder;
-use crate::consts::*;
+use crate::consts::{
+    ALLOW_32X32, ALTREF_FRAME, COMPOUND_REFERENCE, GOLDEN_FRAME, KEY_FRAME, LAST_FRAME,
+    LITERAL_TO_TYPE, MAX_SEGMENTS, MAX_TILE_WIDTH_B64, MIN_TILE_WIDTH_B64, ONLY_4X4,
+    REFERENCE_MODE_SELECT, SINGLE_REFERENCE, SWITCHABLE, TX_MODE_SELECT,
+    TX_MODE_TO_BIGGEST_TX_SIZE,
+};
 use crate::frame::ColorSpace;
 use crate::probs::Probs;
-use crate::tables::*;
+use crate::tables::{INV_MAP_TABLE, SEGMENTATION_FEATURE_BITS, SEGMENTATION_FEATURE_SIGNED};
 use crate::{Error, Result};
 
 /// Loop filter parameters (6.2.8). The deltas persist from frame to frame.
@@ -35,6 +40,10 @@ impl Default for LoopFilter {
 
 /// Segmentation parameters (6.2.11). Feature data persists.
 #[derive(Clone, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a one-bit flag of the syntax (6.2.11)"
+)]
 pub(crate) struct Segmentation {
     pub enabled: bool,
     pub update_map: bool,
@@ -47,7 +56,7 @@ pub(crate) struct Segmentation {
 }
 
 impl Segmentation {
-    /// seg_feature_active( feature ) for `segment_id`.
+    /// `seg_feature_active( feature )` for `segment_id`.
     #[inline]
     pub(crate) fn active(&self, segment_id: u8, feature: usize) -> bool {
         self.enabled && self.feature_enabled[segment_id as usize][feature]
@@ -58,7 +67,7 @@ impl Segmentation {
 pub(crate) struct Persistent {
     pub lf: LoopFilter,
     pub seg: Segmentation,
-    /// RefFrameWidth / RefFrameHeight per slot (0 if never written).
+    /// `RefFrameWidth` / `RefFrameHeight` per slot (0 if never written).
     pub ref_sizes: [(u32, u32); 8],
     pub last_frame_type: u8,
     /// The colour configuration last read (inter frames inherit it).
@@ -85,12 +94,16 @@ impl Default for Persistent {
 
 /// Everything the uncompressed header says about one frame.
 #[derive(Clone, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a flag the uncompressed header codes or implies"
+)]
 pub(crate) struct FrameHeader {
     pub profile: u8,
     pub show_existing_frame: bool,
     pub frame_to_show_map_idx: u8,
     pub frame_type: u8,
-    /// LastFrameType: the frame_type of the previous frame.
+    /// `LastFrameType`: the `frame_type` of the previous frame.
     pub last_frame_type: u8,
     pub show_frame: bool,
     pub error_resilient_mode: bool,
@@ -103,7 +116,7 @@ pub(crate) struct FrameHeader {
     pub subsampling_y: u32,
     pub refresh_frame_flags: u8,
     pub ref_frame_idx: [u8; 3],
-    /// Indexed by reference frame (INTRA_FRAME..ALTREF_FRAME).
+    /// Indexed by reference frame (`INTRA_FRAME..ALTREF_FRAME`).
     pub ref_frame_sign_bias: [bool; 4],
     pub width: u32,
     pub height: u32,
@@ -122,9 +135,9 @@ pub(crate) struct FrameHeader {
     pub tile_cols_log2: u32,
     pub tile_rows_log2: u32,
     pub header_size_in_bytes: u32,
-    /// Size of the uncompressed header in bytes (after trailing_bits).
+    /// Size of the uncompressed header in bytes (after `trailing_bits`).
     pub uncompressed_size: usize,
-    /// Set when setup_past_independence was invoked.
+    /// Set when `setup_past_independence` was invoked.
     pub past_independence: bool,
     // Derived.
     pub frame_is_intra: bool,
@@ -139,7 +152,7 @@ pub(crate) struct FrameHeader {
     pub comp_var_ref: [i8; 2],
     /// Not in the bitstream: the stream is one of the pre-final profile 1
     /// streams (vp91-2-04-yv444.webm) that take the chroma transform size
-    /// (get_uv_tx_size, and the loop filter's) and the chroma motion
+    /// (`get_uv_tx_size`, and the loop filter's) and the chroma motion
     /// vectors of blocks below 8x8 as if the chroma were 4:2:0. The decoder
     /// detects it at intra frames (see `Decoder`).
     pub legacy_uv: bool,
@@ -171,7 +184,18 @@ fn color_config(r: &mut BitReader, h: &mut FrameHeader) -> Result<()> {
         h.bit_depth = 8;
     }
     h.color_space = ColorSpace::from_bits(r.f(3)?);
-    if h.color_space != ColorSpace::Rgb {
+    if h.color_space == ColorSpace::Rgb {
+        h.color_range = true;
+        if h.profile == 1 || h.profile == 3 {
+            h.subsampling_x = 0;
+            h.subsampling_y = 0;
+            if r.flag()? {
+                return Err(Error::bitstream("reserved_zero is not zero"));
+            }
+        } else {
+            return Err(Error::bitstream("sRGB is not allowed in profiles 0 and 2"));
+        }
+    } else {
         h.color_range = r.flag()?;
         if h.profile == 1 || h.profile == 3 {
             h.subsampling_x = r.f(1)?;
@@ -185,17 +209,6 @@ fn color_config(r: &mut BitReader, h: &mut FrameHeader) -> Result<()> {
         } else {
             h.subsampling_x = 1;
             h.subsampling_y = 1;
-        }
-    } else {
-        h.color_range = true;
-        if h.profile == 1 || h.profile == 3 {
-            h.subsampling_x = 0;
-            h.subsampling_y = 0;
-            if r.flag()? {
-                return Err(Error::bitstream("reserved_zero is not zero"));
-            }
-        } else {
-            return Err(Error::bitstream("sRGB is not allowed in profiles 0 and 2"));
         }
     }
     Ok(())
@@ -232,7 +245,7 @@ fn read_prob(r: &mut BitReader) -> Result<u8> {
 }
 
 /// What the caller must do after the uncompressed header asked for
-/// setup_past_independence and save_probs.
+/// `setup_past_independence` and `save_probs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResetContexts {
     None,
@@ -240,7 +253,7 @@ pub(crate) enum ResetContexts {
     One(u8),
 }
 
-/// Parses uncompressed_header() and trailing_bits(). Updates `st` (loop
+/// Parses `uncompressed_header()` and `trailing_bits()`. Updates `st` (loop
 /// filter deltas, segmentation) as the syntax prescribes.
 pub(crate) fn parse_uncompressed(
     data: &[u8],
@@ -286,12 +299,12 @@ pub(crate) fn parse_uncompressed(
         h.refresh_frame_flags = 0xff;
         h.frame_is_intra = true;
     } else {
-        h.intra_only = if !h.show_frame { r.flag()? } else { false };
+        h.intra_only = if h.show_frame { false } else { r.flag()? };
         h.frame_is_intra = h.intra_only;
-        h.reset_frame_context = if !h.error_resilient_mode {
-            r.f(2)? as u8
-        } else {
+        h.reset_frame_context = if h.error_resilient_mode {
             0
+        } else {
+            r.f(2)? as u8
         };
         if h.intra_only {
             frame_sync_code(&mut r)?;
@@ -328,10 +341,10 @@ pub(crate) fn parse_uncompressed(
                     break;
                 }
             }
-            if !found {
-                frame_size(&mut r, &mut h)?;
-            } else {
+            if found {
                 h.compute_image_size();
+            } else {
+                frame_size(&mut r, &mut h)?;
             }
             render_size(&mut r, &mut h)?;
             h.allow_high_precision_mv = r.flag()?;
@@ -347,12 +360,12 @@ pub(crate) fn parse_uncompressed(
     st.subsampling = (h.subsampling_x, h.subsampling_y);
     st.color_space = h.color_space;
     st.color_range = h.color_range;
-    if !h.error_resilient_mode {
-        h.refresh_frame_context = r.flag()?;
-        h.frame_parallel_decoding_mode = r.flag()?;
-    } else {
+    if h.error_resilient_mode {
         h.refresh_frame_context = false;
         h.frame_parallel_decoding_mode = true;
+    } else {
+        h.refresh_frame_context = r.flag()?;
+        h.frame_parallel_decoding_mode = r.flag()?;
     }
     h.frame_context_idx = r.f(2)? as u8;
     let mut reset = ResetContexts::None;
@@ -423,7 +436,7 @@ pub(crate) fn parse_uncompressed(
                     let en = r.flag()?;
                     seg.feature_enabled[i][j] = en;
                     if en {
-                        let bits = SEGMENTATION_FEATURE_BITS[j] as u32;
+                        let bits = u32::from(SEGMENTATION_FEATURE_BITS[j]);
                         v = r.f(bits)? as i16;
                         if SEGMENTATION_FEATURE_SIGNED[j] == 1 && r.flag()? {
                             v = -v;
@@ -465,7 +478,7 @@ pub(crate) fn parse_uncompressed(
 // ---------------------------------------------------------------------------
 // Compressed header.
 
-/// decode_term_subexp (6.3.4).
+/// `decode_term_subexp` (6.3.4).
 fn decode_term_subexp(d: &mut BoolDecoder) -> u32 {
     if d.literal(1) == 0 {
         return d.literal(4);
@@ -494,10 +507,10 @@ fn inv_recenter_nonneg(v: i32, m: i32) -> i32 {
     }
 }
 
-/// inv_remap_prob (6.3.5).
+/// `inv_remap_prob` (6.3.5).
 pub(crate) fn inv_remap_prob(delta: u32, prob: u8) -> u8 {
-    let v = INV_MAP_TABLE[(delta as usize).min(254)] as i32;
-    let m = prob as i32 - 1;
+    let v = i32::from(INV_MAP_TABLE[(delta as usize).min(254)]);
+    let m = i32::from(prob) - 1;
     let r = if (m << 1) <= 255 {
         1 + inv_recenter_nonneg(v, m)
     } else {
@@ -506,7 +519,7 @@ pub(crate) fn inv_remap_prob(delta: u32, prob: u8) -> u8 {
     r.clamp(1, 255) as u8
 }
 
-/// diff_update_prob (6.3.3).
+/// `diff_update_prob` (6.3.3).
 fn diff_update_prob(d: &mut BoolDecoder, p: &mut u8) {
     if d.read(252) {
         let delta = decode_term_subexp(d);
@@ -520,7 +533,7 @@ fn update_mv_prob(d: &mut BoolDecoder, p: &mut u8) {
     }
 }
 
-/// compressed_header() (6.3): fills tx_mode and the reference mode in `h`,
+/// `compressed_header()` (6.3): fills `tx_mode` and the reference mode in `h`,
 /// updates `probs`.
 pub(crate) fn parse_compressed(data: &[u8], h: &mut FrameHeader, probs: &mut Probs) -> Result<()> {
     let mut d = BoolDecoder::new(data)?;
@@ -698,7 +711,7 @@ mod tests {
         // the ends of the range.
         for p in 10..=245u8 {
             let q = inv_remap_prob(0, p);
-            assert!((q as i32 - p as i32).abs() <= 4, "{p} -> {q}");
+            assert!((i32::from(q) - i32::from(p)).abs() <= 4, "{p} -> {q}");
         }
     }
 }

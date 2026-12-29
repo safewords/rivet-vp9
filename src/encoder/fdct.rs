@@ -105,7 +105,7 @@ pub(crate) struct FwdMat {
 }
 
 fn pack(a: i16, b: i16) -> i32 {
-    ((b as u16 as u32) << 16 | a as u16 as u32) as i32
+    (u32::from(b as u16) << 16 | u32::from(a as u16)) as i32
 }
 
 impl FwdMat {
@@ -113,7 +113,7 @@ impl FwdMat {
         let q: Vec<i16> = f
             .iter()
             .map(|&v| {
-                let s = (v * (1u32 << QBITS) as f64).round();
+                let s = (v * f64::from(1u32 << QBITS)).round();
                 assert!(s.abs() < 32768.0);
                 s as i16
             })
@@ -138,9 +138,9 @@ impl FwdMat {
             }
         }
         let l1 = (0..n0)
-            .map(|f| (0..n0).map(|k| (q[f * n0 + k] as f64).abs()).sum::<f64>())
+            .map(|f| (0..n0).map(|k| f64::from(q[f * n0 + k]).abs()).sum::<f64>())
             .fold(0.0, f64::max)
-            / (1u32 << QBITS) as f64;
+            / f64::from(1u32 << QBITS);
         FwdMat {
             n0,
             q,
@@ -165,16 +165,16 @@ fn matrix(n_log2: u32, adst: bool) -> &'static FwdMat {
         }
         v
     });
-    &all[((n_log2 - 2) * 2 + adst as u32) as usize]
+    &all[((n_log2 - 2) * 2 + u32::from(adst)) as usize]
 }
 
 /// The fractional bits the column pass keeps: as many as let `U` (at most
 /// the residual's magnitude times the column matrix's row sums) fit 16
 /// bits.
 fn frac_bits(fc: &FwdMat, bit_depth: u32) -> u32 {
-    let bound = fc.l1 * ((1u32 << bit_depth) - 1) as f64 + 1.0;
+    let bound = fc.l1 * f64::from((1u32 << bit_depth) - 1) + 1.0;
     let mut p = 0;
-    while p < QBITS && bound * (1u32 << (p + 1)) as f64 + 1.0 < 32767.0 {
+    while p < QBITS && bound * f64::from(1u32 << (p + 1)) + 1.0 < 32767.0 {
         p += 1;
     }
     p
@@ -244,7 +244,7 @@ pub(crate) fn forward_scalar(t: &Fwd2d, res: &[i16], out: &mut [i32]) {
         for j in 0..n0 {
             let mut acc = 0i32;
             for k in 0..n0 {
-                acc += fc[k] as i32 * res[k * n0 + j] as i32;
+                acc += i32::from(fc[k]) * i32::from(res[k * n0 + j]);
             }
             u[f * n0 + j] = ((acc + rnd) >> t.shift1) as i16;
         }
@@ -255,7 +255,7 @@ pub(crate) fn forward_scalar(t: &Fwd2d, res: &[i16], out: &mut [i32]) {
             let fr = &t.fr.q[g * n0..g * n0 + n0];
             let mut acc = 0i32;
             for j in 0..n0 {
-                acc += ur[j] as i32 * fr[j] as i32;
+                acc += i32::from(ur[j]) * i32::from(fr[j]);
             }
             out[f * n0 + g] = acc;
         }
@@ -280,25 +280,25 @@ pub(crate) fn quantize(
     max_coef: i32,
     out: &mut [i32],
 ) {
-    let unit = dq_denom as f64 / (1u64 << k) as f64;
-    let ac = (unit / q.1 as f64) as f32;
+    let unit = f64::from(dq_denom) / (1u64 << k) as f64;
+    let ac = (unit / f64::from(q.1)) as f32;
     let len = d.len().min(out.len());
     match level {
         #[cfg(target_arch = "x86_64")]
         Level::Avx2 | Level::Sse41 if len >= 4 => {
             // SAFETY: SSE4.1 is present; the kernel reads and writes `len`.
             unsafe {
-                crate::dsp::x86::quantize_sse41(&d[..len], ac, AC_BIAS, max_coef, &mut out[..len])
+                crate::dsp::x86::quantize_sse41(&d[..len], ac, AC_BIAS, max_coef, &mut out[..len]);
             }
         }
         #[cfg(target_arch = "aarch64")]
         Level::Neon if len >= 4 => {
-            crate::dsp::neon::quantize(&d[..len], ac, AC_BIAS, max_coef, &mut out[..len])
+            crate::dsp::neon::quantize(&d[..len], ac, AC_BIAS, max_coef, &mut out[..len]);
         }
         _ => quantize_scalar(&d[..len], ac, AC_BIAS, max_coef, &mut out[..len]),
     }
     if len > 0 {
-        let dc = (unit / q.0 as f64) as f32;
+        let dc = (unit / f64::from(q.0)) as f32;
         out[0] = quantize_one(d[0], dc, DC_BIAS, max_coef);
     }
 }
@@ -343,7 +343,7 @@ pub(crate) fn forward_wht(residual: &[i16]) -> [i32; 16] {
     let mut m = [[0i64; 4]; 4];
     for i in 0..4 {
         for j in 0..4 {
-            m[i][j] = residual[i * 4 + j] as i64;
+            m[i][j] = i64::from(residual[i * 4 + j]);
         }
     }
     // The decoder does rows (shift 2) then columns (shift 0); undo the
@@ -355,7 +355,7 @@ pub(crate) fn forward_wht(residual: &[i16]) -> [i32; 16] {
             m[i][j] = t[i];
         }
     }
-    for row in m.iter_mut() {
+    for row in &mut m {
         fwht1(row);
     }
     let mut out = [0i32; 16];
@@ -395,13 +395,13 @@ mod tests {
                 let k = forward(Level::Scalar, &res, n, tx_type, 8, &mut d);
                 let mut block: Vec<i32> = d
                     .iter()
-                    .map(|&v| (v as f64 / (1u64 << k) as f64).round() as i32)
+                    .map(|&v| (f64::from(v) / (1u64 << k) as f64).round() as i32)
                     .collect();
                 inverse_transform_2d(&mut block, n, tx_type, false);
                 let err = block
                     .iter()
                     .zip(&res)
-                    .map(|(a, b)| (a - *b as i32).abs())
+                    .map(|(a, b)| (a - i32::from(*b)).abs())
                     .max()
                     .unwrap();
                 assert!(err <= 2, "n={n} type={tx_type}: max error {err}");
@@ -486,7 +486,7 @@ mod tests {
             let c = forward_wht(&res);
             let mut block: Vec<i32> = c.iter().map(|&v| v * 4).collect();
             inverse_transform_2d(&mut block, 2, DCT_DCT, true);
-            assert_eq!(block, res.iter().map(|&v| v as i32).collect::<Vec<_>>());
+            assert_eq!(block, res.iter().map(|&v| i32::from(v)).collect::<Vec<_>>());
         }
     }
 }

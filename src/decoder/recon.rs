@@ -7,9 +7,11 @@
 
 use super::block::FrameDec;
 use super::inter_scale;
-use crate::consts::*;
+use crate::consts::{
+    BLOCK_8X8, INTERP_EXTEND, INTRA_FRAME, LAST_FRAME, SEG_LVL_ALT_Q, TX_4X4, TX_32X32,
+};
 use crate::dsp::{inter, intra, itx, pixel};
-use crate::tables::*;
+use crate::tables::{AC_QLOOKUP, DC_QLOOKUP, NUM_8X8_HIGH, NUM_8X8_WIDE};
 use crate::{Error, Result};
 
 impl FrameDec<'_> {
@@ -32,7 +34,7 @@ impl FrameDec<'_> {
         } else {
             self.b.sub_modes[block_idx]
         };
-        let log2 = tx_sz as u32 + 2;
+        let log2 = u32::from(tx_sz) + 2;
         let size = 1usize << log2;
         let (sx, sy) = if plane > 0 {
             (self.ss_x, self.ss_y)
@@ -56,11 +58,11 @@ impl FrameDec<'_> {
             };
             let row = |xx: usize| row[xx - buf.x0];
             for i in 0..size {
-                above[1 + i] = row(max_x.min(x + i)) as i32;
+                above[1 + i] = i32::from(row(max_x.min(x + i)));
             }
             if not_on_right && tx_sz == TX_4X4 {
                 for i in size..2 * size {
-                    above[1 + i] = row(max_x.min(x + i)) as i32;
+                    above[1 + i] = i32::from(row(max_x.min(x + i)));
                 }
             } else {
                 for i in size..2 * size {
@@ -68,7 +70,7 @@ impl FrameDec<'_> {
                 }
             }
             above[0] = if have_left {
-                row(max_x.min(x - 1)) as i32
+                i32::from(row(max_x.min(x - 1)))
             } else {
                 base + 1
             };
@@ -80,7 +82,7 @@ impl FrameDec<'_> {
         }
         if have_left {
             for (i, l) in left.iter_mut().enumerate().take(size) {
-                *l = buf.data[buf.at(x - 1, max_y.min(y + i))] as i32;
+                *l = i32::from(buf.data[buf.at(x - 1, max_y.min(y + i))]);
             }
         } else {
             for l in left.iter_mut().take(size) {
@@ -113,7 +115,7 @@ impl FrameDec<'_> {
         block_idx: usize,
     ) -> Result<()> {
         let is_compound = self.b.ref_frame[1] > INTRA_FRAME;
-        for ref_list in 0..1 + is_compound as usize {
+        for ref_list in 0..=usize::from(is_compound) {
             // Motion vector selection (8.5.2.1).
             let bm = &self.b.block_mvs[ref_list];
             let mv = if plane == 0 || self.b.mi_size >= BLOCK_8X8 {
@@ -141,8 +143,8 @@ impl FrameDec<'_> {
             } else {
                 (0, 0)
             };
-            let bh = NUM_8X8_HIGH[self.b.mi_size as usize] as i32;
-            let bw = NUM_8X8_WIDE[self.b.mi_size as usize] as i32;
+            let bh = i32::from(NUM_8X8_HIGH[self.b.mi_size as usize]);
+            let bw = i32::from(NUM_8X8_WIDE[self.b.mi_size as usize]);
             let (mi_row, mi_col) = (self.b.mi_row as i32, self.b.mi_col as i32);
             let to_top = -((mi_row * 8) * 16) >> sy;
             let to_bottom = (((self.mi_rows as i32 - bh - mi_row) * 8) * 16) >> sy;
@@ -219,7 +221,7 @@ impl FrameDec<'_> {
     fn qindex(&self) -> i32 {
         let seg = self.b.segment_id;
         if self.seg.active(seg, SEG_LVL_ALT_Q) {
-            let mut data = self.seg.feature_data[seg as usize][SEG_LVL_ALT_Q] as i32;
+            let mut data = i32::from(self.seg.feature_data[seg as usize][SEG_LVL_ALT_Q]);
             if !self.seg.abs_or_delta_update {
                 data += self.h.base_q_idx;
             }
@@ -246,9 +248,9 @@ impl FrameDec<'_> {
         } else {
             (self.h.delta_q_uv_dc, self.h.delta_q_uv_ac)
         };
-        let dc_q = DC_QLOOKUP[bd_idx][(q + dc_delta).clamp(0, 255) as usize] as i64;
-        let ac_q = AC_QLOOKUP[bd_idx][(q + ac_delta).clamp(0, 255) as usize] as i64;
-        let n = 2 + tx_sz as u32;
+        let dc_q = i64::from(DC_QLOOKUP[bd_idx][(q + dc_delta).clamp(0, 255) as usize]);
+        let ac_q = i64::from(AC_QLOOKUP[bd_idx][(q + ac_delta).clamp(0, 255) as usize]);
+        let n = 2 + u32::from(tx_sz);
         let n0 = 1usize << n;
         // Only the first `eob` positions of the scan can be nonzero.
         let scan = &super::block::scan(tx_sz, tx_type)[..eob];
@@ -257,9 +259,9 @@ impl FrameDec<'_> {
             let v = &mut block[p as usize];
             if *v != 0 {
                 let qq = if p == 0 { dc_q } else { ac_q };
-                let d = *v as i64 * qq;
+                let d = i64::from(*v) * qq;
                 let d = if tx_sz == TX_32X32 { d / 2 } else { d };
-                *v = d.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                *v = d.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             }
         }
         let buf = &mut self.planes[plane];

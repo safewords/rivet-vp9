@@ -21,7 +21,7 @@ pub(crate) struct BoolDecoder<'a> {
 }
 
 impl<'a> BoolDecoder<'a> {
-    /// init_bool( sz ) over `data` (whose length is sz).
+    /// `init_bool( sz )` over `data` (whose length is sz).
     pub(crate) fn new(data: &'a [u8]) -> Result<Self> {
         if data.is_empty() {
             return Err(Error::bitstream("boolean-coded partition of size 0"));
@@ -57,7 +57,7 @@ impl<'a> BoolDecoder<'a> {
         }
         while self.bits <= 56 {
             if self.pos < self.data.len() {
-                self.value |= (self.data[self.pos] as u64) << (56 - self.bits);
+                self.value |= u64::from(self.data[self.pos]) << (56 - self.bits);
                 self.pos += 1;
                 self.bits += 8;
             } else {
@@ -68,11 +68,11 @@ impl<'a> BoolDecoder<'a> {
         }
     }
 
-    /// read_bool( p ): a bool whose probability of being 0 is p/256.
+    /// `read_bool( p )`: a bool whose probability of being 0 is p/256.
     #[inline(always)]
     pub(crate) fn read(&mut self, p: u8) -> bool {
-        let split = 1 + (((self.range - 1) * p as u32) >> 8);
-        let big = (split as u64) << 56;
+        let split = 1 + (((self.range - 1) * u32::from(p)) >> 8);
+        let big = u64::from(split) << 56;
         let bit = if self.value < big {
             self.range = split;
             false
@@ -91,7 +91,7 @@ impl<'a> BoolDecoder<'a> {
         bit
     }
 
-    /// Whether the bits not yet read — the padding exit_bool reads (9.2.3)
+    /// Whether the bits not yet read — the padding `exit_bool` reads (9.2.3)
     /// — are all zero, as bitstream conformance requires. A tile decoded
     /// with the wrong syntax leaves coded data unread.
     pub(crate) fn padding_is_zero(&self) -> bool {
@@ -100,11 +100,11 @@ impl<'a> BoolDecoder<'a> {
         self.value & ((1u64 << 56) - 1) == 0 && self.data[self.pos..].iter().all(|&b| b == 0)
     }
 
-    /// read_literal( n ) (9.2.4).
+    /// `read_literal( n )` (9.2.4).
     pub(crate) fn literal(&mut self, n: u32) -> u32 {
         let mut x = 0;
         for _ in 0..n {
-            x = (x << 1) | self.read(128) as u32;
+            x = (x << 1) | u32::from(self.read(128));
         }
         x
     }
@@ -116,7 +116,7 @@ impl<'a> BoolDecoder<'a> {
         let mut n: i32 = 0;
         loop {
             let p = prob((n >> 1) as usize);
-            n = tree[n as usize + self.read(p) as usize] as i32;
+            n = i32::from(tree[n as usize + usize::from(self.read(p))]);
             if n <= 0 {
                 return (-n) as u8;
             }
@@ -199,7 +199,7 @@ pub(crate) struct BitCounter {
 impl Sink for BitCounter {
     #[inline]
     fn write(&mut self, bit: bool, p: u8) {
-        self.bits += bool_cost(p)[bit as usize];
+        self.bits += bool_cost(p)[usize::from(bit)];
     }
 }
 
@@ -254,9 +254,9 @@ impl BoolEncoder {
     }
 
     pub(crate) fn write(&mut self, bit: bool, p: u8) {
-        let split = 1 + (((self.range - 1) * p as u32) >> 8);
+        let split = 1 + (((self.range - 1) * u32::from(p)) >> 8);
         if bit {
-            self.low += split as u64;
+            self.low += u64::from(split);
             self.range -= split;
         } else {
             self.range = split;
@@ -334,7 +334,7 @@ mod tests {
         fn read_bit(&mut self) -> u32 {
             let b = (self.data[self.pos >> 3] >> (7 - (self.pos & 7))) & 1;
             self.pos += 1;
-            b as u32
+            u32::from(b)
         }
         fn new(data: &'a [u8]) -> Self {
             let mut d = SpecDecoder {
@@ -351,7 +351,7 @@ mod tests {
             d
         }
         fn read(&mut self, p: u8) -> bool {
-            let split = 1 + (((self.range - 1) * p as u32) >> 8);
+            let split = 1 + (((self.range - 1) * u32::from(p)) >> 8);
             let bit = if self.value < split {
                 self.range = split;
                 false
@@ -394,7 +394,7 @@ mod tests {
                 let bit = if trial % 3 == 0 {
                     r % 2 == 1
                 } else {
-                    r >= p as u32
+                    r >= u32::from(p)
                 };
                 syms.push((p, bit));
             }

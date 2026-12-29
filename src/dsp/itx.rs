@@ -22,7 +22,7 @@ use super::Level;
 use crate::consts::{ADST_DCT, DCT_ADST, DCT_DCT};
 
 /// `cos64_lookup` (8.7.1.1), a constant so that the butterflies' angles
-/// fold away (not among tools/gen_tables.py's statics for that reason).
+/// fold away (not among `tools/gen_tables.py`'s statics for that reason).
 const COS64: [i32; 33] = [
     16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426, 15137, 14811, 14449, 14053, 13623,
     13160, 12665, 12140, 11585, 11003, 10394, 9760, 9102, 8423, 7723, 7005, 6270, 5520, 4756, 3981,
@@ -244,7 +244,7 @@ fn idct_stage<V: Lane, const N: usize>(t: &mut [V; N], n: u32) {
         }
     }
     if n >= 4 {
-        let imax = if n == 5 { 1 } else { 0 };
+        let imax = usize::from(n == 5);
         for i in 0..=imax {
             for j in 0..2 {
                 bfly(
@@ -608,14 +608,14 @@ impl Lane for S32 {
     #[inline(always)]
     fn add_to(self, dst: &mut [u16], max: i32) {
         let r = self.0.clamp(-(1 << 16), 1 << 16);
-        dst[0] = (dst[0] as i32 + r).clamp(0, max) as u16;
+        dst[0] = (i32::from(dst[0]) + r).clamp(0, max) as u16;
     }
     lane_sizes!(1);
 }
 
 /// One 64-bit value: the lane above 8 bits, the specification's arithmetic
 /// on a conforming stream's values. There `T` has up to 20 bits (8.7.2:
-/// 8 + BitDepth), so a butterfly's products (20 x 14 bits, two summed)
+/// 8 + `BitDepth`), so a butterfly's products (20 x 14 bits, two summed)
 /// need up to 35 bits and 32-bit lanes do not suffice; but every value
 /// multiplied is a stored `T` (or, in the 4-point ADST, a sum of three:
 /// 22 bits), well within 32. The multiplication therefore takes the low
@@ -641,7 +641,7 @@ impl Lane for S64 {
     }
     #[inline(always)]
     fn mul(self, c: i32) -> Self {
-        S64((self.0 as i32 as i64).wrapping_mul(c as i64))
+        S64(i64::from(self.0 as i32).wrapping_mul(i64::from(c)))
     }
     #[inline(always)]
     fn round_shift(self, n: u32) -> Self {
@@ -653,14 +653,14 @@ impl Lane for S64 {
     }
     #[inline(always)]
     fn load(src: &[i32]) -> Self {
-        S64(src[0] as i64)
+        S64(i64::from(src[0]))
     }
     #[inline(always)]
     fn transpose(_: &mut [Self]) {}
     #[inline(always)]
     fn add_to(self, dst: &mut [u16], max: i32) {
         let r = self.0.clamp(-(1 << 16), 1 << 16) as i32;
-        dst[0] = (dst[0] as i32 + r).clamp(0, max) as u16;
+        dst[0] = (i32::from(dst[0]) + r).clamp(0, max) as u16;
     }
     lane_sizes!(1);
 }
@@ -681,7 +681,7 @@ fn scalar64(
     S64::inverse_add(coefs, n, tx_type, lossless, dst, stride, max);
 }
 
-/// The value every sample of a DCT_DCT block with only a DC coefficient
+/// The value every sample of a `DCT_DCT` block with only a DC coefficient
 /// `dc` gets added (8 bits, 32-bit arithmetic): the row transform of
 /// `[dc, 0, ...]` is constant, and so is the column transform of each
 /// column `[v, 0, ...]`. The tests check this against the full transform.
@@ -759,9 +759,17 @@ pub(crate) fn inverse_transform_2d(block: &mut [i32], n: u32, tx_type: u8, lossl
     // subtract it again, with a range wide enough for the tests' residuals.
     let mid = 1 << 15;
     let mut dst = vec![mid as u16; n0 * n0];
-    scalar64(block, n, tx_type, lossless, &mut dst, n0, u16::MAX as i32);
+    scalar64(
+        block,
+        n,
+        tx_type,
+        lossless,
+        &mut dst,
+        n0,
+        i32::from(u16::MAX),
+    );
     for (b, d) in block.iter_mut().zip(&dst) {
-        *b = *d as i32 - mid;
+        *b = i32::from(*d) - mid;
     }
 }
 
@@ -778,7 +786,7 @@ mod tests {
         use crate::consts::*;
 
         fn cos64(angle: i32) -> i64 {
-            super::super::cos64(angle) as i64
+            i64::from(super::super::cos64(angle))
         }
         fn sin64(angle: i32) -> i64 {
             cos64(angle - 32)
@@ -853,7 +861,7 @@ mod tests {
                 }
             }
             if n >= 4 {
-                let imax = if n == 5 { 1 } else { 0 };
+                let imax = usize::from(n == 5);
                 for i in 0..=imax {
                     for j in 0..2 {
                         bfly(
@@ -925,10 +933,10 @@ mod tests {
         }
         fn iadst4(t: &mut [i64]) {
             let (s1_9, s2_9, s3_9, s4_9) = (
-                SINPI_1_9 as i64,
-                SINPI_2_9 as i64,
-                SINPI_3_9 as i64,
-                SINPI_4_9 as i64,
+                i64::from(SINPI_1_9),
+                i64::from(SINPI_2_9),
+                i64::from(SINPI_3_9),
+                i64::from(SINPI_4_9),
             );
             let s0 = s1_9 * t[0];
             let s1 = s2_9 * t[0];
@@ -1075,7 +1083,7 @@ mod tests {
                     continue;
                 }
                 for j in 0..n0 {
-                    t[j] = row[j] as i64;
+                    t[j] = i64::from(row[j]);
                 }
                 if lossless {
                     iwht(&mut t, 2);
@@ -1105,7 +1113,7 @@ mod tests {
                         (t[i] + (1 << (shift - 1))) >> shift
                     };
                     let p = &mut pred[i * n0 + j];
-                    *p = (*p as i64 + r).clamp(0, max as i64) as u16;
+                    *p = (i64::from(*p) + r).clamp(0, i64::from(max)) as u16;
                 }
             }
         }
@@ -1146,7 +1154,7 @@ mod tests {
                 let r = ref_idct(&x.iter().map(|&v| v as f64).collect::<Vec<_>>());
                 for k in 0..n0 {
                     assert!(
-                        (t[k] as f64 - r[k]).abs() <= n as f64 + 1.0,
+                        (t[k] as f64 - r[k]).abs() <= f64::from(n) + 1.0,
                         "n={n} k={k}: {} vs {}",
                         t[k],
                         r[k]
@@ -1194,7 +1202,7 @@ mod tests {
                 let r = ref_iadst(&x.iter().map(|&v| v as f64).collect::<Vec<_>>());
                 for k in 0..n0 {
                     assert!(
-                        (t[k] as f64 - r[k]).abs() <= n as f64 + 2.0,
+                        (t[k] as f64 - r[k]).abs() <= f64::from(n) + 2.0,
                         "n={n} k={k}: {} vs {}",
                         t[k],
                         r[k]
@@ -1227,12 +1235,12 @@ mod tests {
             }
             2 => {
                 let rows = rng.range(1, n0 as i64) as usize;
-                for v in b[..rows * n0].iter_mut() {
+                for v in &mut b[..rows * n0] {
                     *v = rng.range(-mag, mag) as i32;
                 }
             }
             _ => {
-                for v in b.iter_mut() {
+                for v in &mut b {
                     *v = rng.range(-mag, mag) as i32;
                 }
             }
@@ -1242,7 +1250,7 @@ mod tests {
 
     fn pred(rng: &mut Rng, n0: usize, stride: usize, max: i32) -> Vec<u16> {
         (0..(n0 - 1) * stride + n0)
-            .map(|_| rng.range(0, max as i64) as u16)
+            .map(|_| rng.range(0, i64::from(max)) as u16)
             .collect()
     }
 
@@ -1312,10 +1320,10 @@ mod tests {
                     continue;
                 }
                 for iter in 0..200 {
-                    let mag = [i32::MAX as i64, 1 << 20, 1 << 16, 1 << 24][iter % 4];
+                    let mag = [i64::from(i32::MAX), 1 << 20, 1 << 16, 1 << 24][iter % 4];
                     let mut b = block(&mut rng, n, mag);
                     if iter % 7 == 0 {
-                        b.iter_mut().for_each(|v| *v = i32::MIN);
+                        b.fill(i32::MIN);
                     }
                     let lossless = n == 2 && tx_type == DCT_DCT && iter % 3 == 0;
                     let p = pred(&mut rng, n0, n0, 255);
@@ -1391,7 +1399,8 @@ mod tests {
                         continue;
                     }
                     for iter in 0..200 {
-                        let mag = [(1i64 << (7 + bd)) - 1, i32::MAX as i64, 1 << 20, 300][iter % 4];
+                        let mag =
+                            [(1i64 << (7 + bd)) - 1, i64::from(i32::MAX), 1 << 20, 300][iter % 4];
                         let b = block(&mut rng, n, mag);
                         let lossless = n == 2 && tx_type == DCT_DCT && iter % 5 == 0;
                         let p = pred(&mut rng, n0, n0 + 3, max);

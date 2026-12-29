@@ -7,6 +7,10 @@
 
 #![allow(unused_unsafe, unsafe_op_in_unsafe_fn)]
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the intrinsics carry the instruction set's own names; a list would repeat every one the kernels use"
+)]
 use std::arch::aarch64::*;
 
 use super::itx::Lane;
@@ -226,7 +230,7 @@ impl super::lf::V16 for V16x8 {
     }
     #[inline(always)]
     fn store2(self, a: &mut [u16], _: &mut [u16]) {
-        self.store(a)
+        self.store(a);
     }
     #[inline(always)]
     fn load(src: &[u16]) -> Self {
@@ -405,7 +409,7 @@ pub(crate) fn sse(a: &[u16], sa: usize, b: &[u16], sb: usize, w: usize, h: usize
                 total = vpadalq_u32(total, hi);
             }
             for c in w8..w {
-                let d = *pa.add(c) as i64 - *pb.add(c) as i64;
+                let d = i64::from(*pa.add(c)) - i64::from(*pb.add(c));
                 tail += (d * d) as u64;
             }
         }
@@ -430,7 +434,7 @@ pub(crate) fn sad(a: &[u16], sa: usize, b: &[u16], sb: usize, w: usize, h: usize
             }
             total = vpadalq_u32(total, row);
             for c in w8..w {
-                tail += (*pa.add(c) as i32 - *pb.add(c) as i32).unsigned_abs() as u64;
+                tail += u64::from((i32::from(*pa.add(c)) - i32::from(*pb.add(c))).unsigned_abs());
             }
         }
         vaddvq_u64(total) + tail
@@ -465,7 +469,7 @@ pub(crate) fn quantize(d: &[i32], scale: f32, bias: f32, max_coef: i32, out: &mu
 }
 
 /// Two 64-bit lanes, for the inverse transforms above 8 bits. The
-/// multiplies are vmull_s32 (low 32 bits, sign-extended, times the
+/// multiplies are `vmull_s32` (low 32 bits, sign-extended, times the
 /// constant), the scalar lane's arithmetic (itx.rs, `S64`).
 #[derive(Clone, Copy)]
 pub(crate) struct V64x2(int64x2_t);
@@ -497,7 +501,7 @@ impl Lane for V64x2 {
     }
     #[inline(always)]
     fn sar(self, n: u32) -> Self {
-        unsafe { V64x2(vshlq_s64(self.0, vdupq_n_s64(-(n as i64)))) }
+        unsafe { V64x2(vshlq_s64(self.0, vdupq_n_s64(-i64::from(n)))) }
     }
     #[inline(always)]
     fn load(src: &[i32]) -> Self {
@@ -520,7 +524,7 @@ impl Lane for V64x2 {
         unsafe { vst1q_s64(r.as_mut_ptr(), self.0) };
         for (d, r) in d.iter_mut().zip(r) {
             let r = r.clamp(-(1 << 16), 1 << 16) as i32;
-            *d = (*d as i32 + r).clamp(0, max) as u16;
+            *d = (i32::from(*d) + r).clamp(0, max) as u16;
         }
     }
 }
