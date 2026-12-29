@@ -180,6 +180,24 @@ impl Frame {
         if self.bit_depth > 8 { 2 } else { 1 }
     }
 
+    /// Whether the planes are the ones the size and the format imply, and
+    /// `data` holds all of them.
+    pub(crate) fn is_whole(&self) -> bool {
+        let (sx, sy) = self.chroma.shifts();
+        let chroma = (self.width.div_ceil(1 << sx), self.height.div_ceil(1 << sy));
+        self.planes.len() == 3
+            && self.planes.iter().enumerate().all(|(i, p)| {
+                let size = if i == 0 {
+                    (self.width, self.height)
+                } else {
+                    chroma
+                };
+                (p.width, p.height) == size
+                    && (p.offset.checked_add(self.plane_len(i)))
+                        .is_some_and(|end| end <= self.data.len())
+            })
+    }
+
     fn plane_len(&self, i: usize) -> usize {
         let p = &self.planes[i];
         p.width as usize * p.height as usize * self.bytes_per_sample()
