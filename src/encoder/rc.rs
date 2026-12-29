@@ -50,11 +50,13 @@ pub struct FirstPassStats {
 
 impl FirstPassStats {
     /// Number of frames measured.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.frames.len()
     }
 
     /// Whether no frame was measured.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -87,6 +89,7 @@ pub struct FirstPass {
 impl FirstPass {
     /// A first pass for `cfg` (its rate control settings are not used: the
     /// first pass codes at a fixed quantiser).
+    #[must_use]
     pub fn new(cfg: Config) -> Self {
         let mut c = cfg;
         c.target_bitrate = None;
@@ -102,6 +105,9 @@ impl FirstPass {
     }
 
     /// Codes the next frame of the clip and records its size.
+    ///
+    /// # Errors
+    /// Those of [`Encoder::encode`](super::Encoder::encode).
     pub fn add(&mut self, frame: &Frame) -> Result<()> {
         let pkt = self.enc.encode(frame)?;
         let boost = if self.enc.last_was_key {
@@ -116,6 +122,7 @@ impl FirstPass {
     }
 
     /// The statistics for [`Config::two_pass`].
+    #[must_use]
     pub fn finish(self) -> FirstPassStats {
         self.stats
     }
@@ -158,7 +165,7 @@ impl RateCtl {
 
     fn ln_qstep(cfg: &Config, q: u8) -> f64 {
         let bd = ((cfg.bit_depth - 8) >> 1) as usize;
-        (AC_QLOOKUP[bd][q as usize] as f64).ln()
+        f64::from(AC_QLOOKUP[bd][q as usize]).ln()
     }
 
     /// The budget of the next frame, bits.
@@ -179,7 +186,7 @@ impl RateCtl {
         }
         // Over a golden interval the boosts are budget-neutral: the other
         // inter frames give up what the golden frame gets.
-        let g = cfg.golden_interval as f64;
+        let g = f64::from(cfg.golden_interval);
         let inter = if g > 0.0 {
             self.per_frame * g / (g - 1.0 + GOLDEN_BOOST)
         } else {
@@ -199,7 +206,7 @@ impl RateCtl {
     /// ln c to start the search from: the frame's own first-pass
     /// complexity in a second pass, else the last frame of its type's.
     fn start_log_c(&self, cfg: &Config, key: bool) -> Option<f64> {
-        let t = (!key) as usize;
+        let t = usize::from(!key);
         if let Some(fp) = &cfg.two_pass
             && let Some(&(bits, _)) = fp.frames.get(self.coded)
         {
@@ -224,7 +231,7 @@ impl RateCtl {
     /// The first quantiser to try for a frame with budget `target`.
     pub(crate) fn first_q(&self, cfg: &Config, key: bool, target: f64) -> u8 {
         match self.start_log_c(cfg, key) {
-            Some(lc) => Self::q_for(cfg, lc, self.slope[(!key) as usize], target),
+            Some(lc) => Self::q_for(cfg, lc, self.slope[usize::from(!key)], target),
             // Nothing known: the middle of the range; recoding finds it.
             None => cfg
                 .quantizer
@@ -242,7 +249,7 @@ impl RateCtl {
         tries: &[Attempt],
         max_tries: usize,
     ) -> Option<u8> {
-        let t = (!key) as usize;
+        let t = usize::from(!key);
         let a = *tries.last()?;
         // The slope from the last two attempts at different quantisers.
         if let Some(b) = tries.iter().rev().skip(1).find(|b| b.q != a.q) {

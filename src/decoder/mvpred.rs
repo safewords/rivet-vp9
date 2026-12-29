@@ -1,10 +1,12 @@
 //! Motion vector prediction (6.5).
 
 use super::block::{FrameDec, Mv, use_mv_hp};
-use crate::consts::*;
-use crate::tables::*;
+use crate::consts::{BORDERINPIXELS, COUNTER_TO_CONTEXT, INTERP_EXTEND, INTRA_FRAME, MV_BORDER};
+use crate::tables::{
+    IDX_N_COLUMN_TO_SUBBLOCK, MODE_2_COUNTER, MV_REF_BLOCKS, NUM_8X8_HIGH, NUM_8X8_WIDE,
+};
 
-/// The working state of find_mv_refs.
+/// The working state of `find_mv_refs`.
 struct Search {
     count: usize,
     list: [Mv; 2],
@@ -13,7 +15,7 @@ struct Search {
 }
 
 impl Search {
-    /// add_mv_ref_list( refList ) (6.5.6).
+    /// `add_mv_ref_list( refList )` (6.5.6).
     fn add(&mut self, ref_list: usize) {
         if self.count >= 2 {
             return;
@@ -27,7 +29,7 @@ impl Search {
 }
 
 impl FrameDec<'_> {
-    /// is_inside (6.5.2).
+    /// `is_inside` (6.5.2).
     #[inline]
     fn is_inside(&self, r: i32, c: i32) -> bool {
         r >= 0
@@ -36,7 +38,7 @@ impl FrameDec<'_> {
             && c < self.mi_col_end as i32
     }
 
-    /// get_block_mv (6.5.10).
+    /// `get_block_mv` (6.5.10).
     fn get_block_mv(&self, s: &mut Search, r: i32, c: i32, ref_list: usize, use_prev: bool) {
         if use_prev {
             let idx = (r as u32 * self.mi_cols + c as u32) as usize;
@@ -54,7 +56,7 @@ impl FrameDec<'_> {
         }
     }
 
-    /// if_same_ref_frame_add_mv (6.5.7).
+    /// `if_same_ref_frame_add_mv` (6.5.7).
     fn if_same_ref_frame_add(&self, s: &mut Search, r: i32, c: i32, ref_frame: i8, use_prev: bool) {
         for j in 0..2 {
             self.get_block_mv(s, r, c, j, use_prev);
@@ -65,7 +67,7 @@ impl FrameDec<'_> {
         }
     }
 
-    /// scale_mv (6.5.9).
+    /// `scale_mv` (6.5.9).
     fn scale_mv(&self, s: &mut Search, ref_list: usize, ref_frame: i8) {
         let cand = s.cand_frame[ref_list];
         if self.h.ref_frame_sign_bias[cand as usize]
@@ -76,7 +78,7 @@ impl FrameDec<'_> {
         }
     }
 
-    /// if_diff_ref_frame_add_mv (6.5.8).
+    /// `if_diff_ref_frame_add_mv` (6.5.8).
     fn if_diff_ref_frame_add(&self, s: &mut Search, r: i32, c: i32, ref_frame: i8, use_prev: bool) {
         for j in 0..2 {
             self.get_block_mv(s, r, c, j, use_prev);
@@ -93,7 +95,7 @@ impl FrameDec<'_> {
     }
 
     fn clamp_mv_row(&self, mvec: i32, border: i32) -> i32 {
-        let bh = NUM_8X8_HIGH[self.b.mi_size as usize] as i32;
+        let bh = i32::from(NUM_8X8_HIGH[self.b.mi_size as usize]);
         let mi_row = self.b.mi_row as i32;
         let to_top = -((mi_row * 8) * 8);
         let to_bottom = ((self.mi_rows as i32 - bh - mi_row) * 8) * 8;
@@ -101,14 +103,14 @@ impl FrameDec<'_> {
     }
 
     fn clamp_mv_col(&self, mvec: i32, border: i32) -> i32 {
-        let bw = NUM_8X8_WIDE[self.b.mi_size as usize] as i32;
+        let bw = i32::from(NUM_8X8_WIDE[self.b.mi_size as usize]);
         let mi_col = self.b.mi_col as i32;
         let to_left = -((mi_col * 8) * 8);
         let to_right = ((self.mi_cols as i32 - bw - mi_col) * 8) * 8;
         mvec.clamp(to_left - border, to_right + border)
     }
 
-    /// find_mv_refs( refFrame, block ) (6.5.1). Returns RefListMv.
+    /// `find_mv_refs( refFrame, block )` (6.5.1). Returns `RefListMv`.
     pub(crate) fn find_mv_refs(&mut self, ref_frame: i8, block: i32) -> [Mv; 2] {
         let mut s = Search {
             count: 0,
@@ -120,8 +122,8 @@ impl FrameDec<'_> {
         let search = &MV_REF_BLOCKS[self.b.mi_size as usize];
         let (mi_row, mi_col) = (self.b.mi_row as i32, self.b.mi_col as i32);
         for cand in search.iter().take(2) {
-            let r = mi_row + cand[0] as i32;
-            let c = mi_col + cand[1] as i32;
+            let r = mi_row + i32::from(cand[0]);
+            let c = mi_col + i32::from(cand[1]);
             if self.is_inside(r, c) {
                 let m = *self.mi_at(r as u32, c as u32);
                 context_counter += MODE_2_COUNTER[m.y_mode as usize] as usize;
@@ -129,7 +131,7 @@ impl FrameDec<'_> {
                     if m.ref_frame[j] == ref_frame {
                         // get_sub_block_mv (6.5.11)
                         let idx = if block >= 0 {
-                            IDX_N_COLUMN_TO_SUBBLOCK[block as usize][(cand[1] == 0) as usize]
+                            IDX_N_COLUMN_TO_SUBBLOCK[block as usize][usize::from(cand[1] == 0)]
                                 as usize
                         } else {
                             3
@@ -142,8 +144,8 @@ impl FrameDec<'_> {
             }
         }
         for cand in search.iter().skip(2) {
-            let r = mi_row + cand[0] as i32;
-            let c = mi_col + cand[1] as i32;
+            let r = mi_row + i32::from(cand[0]);
+            let c = mi_col + i32::from(cand[1]);
             if self.is_inside(r, c) {
                 self.if_same_ref_frame_add(&mut s, r, c, ref_frame, false);
             }
@@ -152,9 +154,9 @@ impl FrameDec<'_> {
         if use_prev {
             self.if_same_ref_frame_add(&mut s, mi_row, mi_col, ref_frame, true);
         }
-        for cand in search.iter() {
-            let r = mi_row + cand[0] as i32;
-            let c = mi_col + cand[1] as i32;
+        for cand in search {
+            let r = mi_row + i32::from(cand[0]);
+            let c = mi_col + i32::from(cand[1]);
             if self.is_inside(r, c) {
                 self.if_diff_ref_frame_add(&mut s, r, c, ref_frame, false);
             }
@@ -170,12 +172,12 @@ impl FrameDec<'_> {
         s.list
     }
 
-    /// find_mv_refs then find_best_ref_mvs( refList ) (6.5.12), for the
+    /// `find_mv_refs` then `find_best_ref_mvs( refList )` (6.5.12), for the
     /// block's reference `ref_list`.
     pub(crate) fn find_best_ref_mvs(&mut self, ref_list: usize) {
         let mut list = self.find_mv_refs_cached(ref_list);
         let border = (BORDERINPIXELS - INTERP_EXTEND) << 3;
-        for mv in list.iter_mut() {
+        for mv in &mut list {
             let (mut dr, mut dc) = (mv[0], mv[1]);
             if !self.h.allow_high_precision_mv || !use_mv_hp(*mv) {
                 if dr & 1 != 0 {
@@ -197,7 +199,7 @@ impl FrameDec<'_> {
         self.find_mv_refs(self.b.ref_frame[ref_list], -1)
     }
 
-    /// append_sub8x8_mvs( block, refList ) (6.5.14).
+    /// `append_sub8x8_mvs( block, refList )` (6.5.14).
     pub(crate) fn append_sub8x8_mvs(&mut self, block: i32, ref_list: usize) {
         let list = self.find_mv_refs(self.b.ref_frame[ref_list], block);
         let mut sub: [Mv; 2] = [[0; 2]; 2];

@@ -9,8 +9,8 @@ use super::Level;
 pub(crate) fn add_const(_level: Level, dst: &mut [u16], stride: usize, n: usize, v: i32) {
     let v = v.clamp(-(1 << 16), 1 << 16);
     for i in 0..n {
-        for d in dst[i * stride..i * stride + n].iter_mut() {
-            *d = (*d as i32 + v).clamp(0, 255) as u16;
+        for d in &mut dst[i * stride..i * stride + n] {
+            *d = (i32::from(*d) + v).clamp(0, 255) as u16;
         }
     }
 }
@@ -44,7 +44,7 @@ pub(crate) fn avg_scalar(a: &[u16], b: &[u16], w: usize, h: usize, dst: &mut [u1
     for i in 0..h {
         let (ra, rb) = (&a[i * w..i * w + w], &b[i * w..i * w + w]);
         for ((d, &x), &y) in dst[i * stride..i * stride + w].iter_mut().zip(ra).zip(rb) {
-            *d = ((x as u32 + y as u32 + 1) >> 1) as u16;
+            *d = ((u32::from(x) + u32::from(y) + 1) >> 1) as u16;
         }
     }
 }
@@ -81,7 +81,7 @@ pub(crate) fn sse_scalar(a: &[u16], sa: usize, b: &[u16], sb: usize, w: usize, h
     let mut acc = 0u64;
     for i in 0..h {
         for (&x, &y) in a[i * sa..i * sa + w].iter().zip(&b[i * sb..i * sb + w]) {
-            let d = x as i64 - y as i64;
+            let d = i64::from(x) - i64::from(y);
             acc += (d * d) as u64;
         }
     }
@@ -119,7 +119,7 @@ pub(crate) fn sad_scalar(a: &[u16], sa: usize, b: &[u16], sb: usize, w: usize, h
     let mut acc = 0u64;
     for i in 0..h {
         for (&x, &y) in a[i * sa..i * sa + w].iter().zip(&b[i * sb..i * sb + w]) {
-            acc += (x as i32 - y as i32).unsigned_abs() as u64;
+            acc += u64::from((i32::from(x) - i32::from(y)).unsigned_abs());
         }
     }
     acc
@@ -140,8 +140,8 @@ mod tests {
                 let mut b: Vec<u16> = (0..sb * h).map(|_| rng.range(0, max) as u16).collect();
                 if w == 64 {
                     // Extremes: every difference the largest.
-                    a.iter_mut().for_each(|v| *v = max as u16);
-                    b.iter_mut().for_each(|v| *v = 0);
+                    a.fill(max as u16);
+                    b.fill(0);
                 }
                 let want = (
                     sse_scalar(&a, sa, &b, sb, w, h),

@@ -3,6 +3,7 @@
 
 /// Splits a packet into its frames: the frames of a superframe, or the
 /// whole packet if it has no (valid) superframe index.
+#[must_use]
 pub fn split(packet: &[u8]) -> Vec<&[u8]> {
     if let Some(sizes) = index(packet) {
         let mut out = Vec::with_capacity(sizes.len());
@@ -52,6 +53,10 @@ fn index(packet: &[u8]) -> Option<Vec<usize>> {
 }
 
 /// Builds a superframe from `frames` (the inverse of [`split`]).
+///
+/// # Panics
+/// If `frames` is empty or holds more than 8.
+#[must_use]
 pub fn join(frames: &[&[u8]]) -> Vec<u8> {
     assert!(
         !frames.is_empty() && frames.len() <= 8,

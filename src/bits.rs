@@ -28,7 +28,7 @@ impl<'a> BitReader<'a> {
         }
         let b = (self.data[byte] >> (7 - (self.pos & 7))) & 1;
         self.pos += 1;
-        Ok(b as u32)
+        Ok(u32::from(b))
     }
 
     /// f(n).
@@ -50,7 +50,7 @@ impl<'a> BitReader<'a> {
         Ok(if self.flag()? { -v } else { v })
     }
 
-    /// trailing_bits(): advance to a byte boundary.
+    /// `trailing_bits()`: advance to a byte boundary.
     pub(crate) fn byte_align(&mut self) {
         self.pos = (self.pos + 7) & !7;
     }
@@ -65,7 +65,7 @@ pub(crate) struct BitWriter {
 
 impl BitWriter {
     pub(crate) fn bit(&mut self, b: bool) {
-        if self.nbits & 7 == 0 {
+        if self.nbits.is_multiple_of(8) {
             self.buf.push(0);
         }
         if b {

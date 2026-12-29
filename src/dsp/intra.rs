@@ -3,7 +3,9 @@
 // Loops index arrays the way the specification's formulas do.
 #![allow(clippy::needless_range_loop)]
 
-use crate::consts::*;
+use crate::consts::{
+    D45_PRED, D63_PRED, D117_PRED, D135_PRED, D153_PRED, D207_PRED, H_PRED, TM_PRED, V_PRED,
+};
 
 #[inline]
 fn r2(x: i32, n: u32) -> i32 {
@@ -177,6 +179,7 @@ pub(crate) fn predict(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::DC_PRED;
 
     fn run(mode: u8, above: &[i32], left: &[i32]) -> Vec<u16> {
         let mut dst = vec![0u16; 16];

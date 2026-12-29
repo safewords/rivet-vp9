@@ -14,7 +14,7 @@ fn best(mut f: impl FnMut()) -> f64 {
         for _ in 0..iters {
             f();
         }
-        best = best.min(t.elapsed().as_nanos() as f64 / iters as f64);
+        best = best.min(t.elapsed().as_nanos() as f64 / f64::from(iters));
     }
     best
 }
@@ -24,7 +24,7 @@ fn row(name: &str, s: f64, v: f64) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "a benchmark: prints timings, checks nothing"]
 fn kernel_bench() {
     let simd = detected();
     let mut rng = Rng(1);
@@ -36,7 +36,7 @@ fn kernel_bench() {
         let c: Vec<i32> = (0..n0 * n0).map(|_| rng.range(-300, 300) as i32).collect();
         let mut d = vec![128u16; n0 * n0];
         let f = |l: Level, d: &mut Vec<u16>| {
-            itx::inverse_transform_add(l, black_box(&c), n, 0, false, 9, 8, d, n0)
+            itx::inverse_transform_add(l, black_box(&c), n, 0, false, 9, 8, d, n0);
         };
         let s = best(|| f(Level::Scalar, &mut d));
         let v = best(|| f(simd, &mut d));
@@ -50,7 +50,7 @@ fn kernel_bench() {
             .collect();
         let mut d = vec![512u16; n0 * n0];
         let f = |l: Level, d: &mut Vec<u16>| {
-            itx::inverse_transform_add(l, black_box(&c), n, 0, false, 9, 10, d, n0)
+            itx::inverse_transform_add(l, black_box(&c), n, 0, false, 9, 10, d, n0);
         };
         let s = best(|| f(Level::Scalar, &mut d));
         let v = best(|| f(simd, &mut d));
@@ -82,7 +82,7 @@ fn kernel_bench() {
                 8,
                 &mut out,
                 w,
-            )
+            );
         };
         let s = best(|| f(Level::Scalar));
         let v = best(|| f(simd));
@@ -105,7 +105,7 @@ fn kernel_bench() {
                 8,
                 &mut out,
                 w,
-            )
+            );
         };
         let s = best(|| f(Level::Scalar));
         let v = best(|| f(simd));
@@ -137,7 +137,7 @@ fn kernel_bench() {
                 16,
                 &e,
                 8,
-            )
+            );
         });
         let v = best(|| lf::filter_edges(simd, &mut b, 96, 16, 16, vertical, 0, 16, 16, &e, 8));
         row(

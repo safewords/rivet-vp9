@@ -4,11 +4,22 @@
 // Loops index arrays the way the specification's formulas do.
 #![allow(clippy::needless_range_loop)]
 
-use crate::consts::*;
-use crate::tables::*;
+use crate::consts::{
+    BINARY_TREE, INTER_MODE_TREE, INTERP_FILTER_TREE, INTRA_MODE_TREE, MV_CLASS_TREE, MV_FR_TREE,
+    MV_JOINT_TREE, PARTITION_TREE, SMALL_TOKEN_TREE, TX_SIZE_8_TREE, TX_SIZE_16_TREE,
+    TX_SIZE_32_TREE,
+};
+use crate::tables::{
+    CoefProbs, DEFAULT_COEF_PROBS, DEFAULT_COMP_MODE_PROB, DEFAULT_COMP_REF_PROB,
+    DEFAULT_INTER_MODE_PROBS, DEFAULT_INTERP_FILTER_PROBS, DEFAULT_IS_INTER_PROB,
+    DEFAULT_MV_BITS_PROB, DEFAULT_MV_CLASS_PROBS, DEFAULT_MV_CLASS0_BIT_PROB,
+    DEFAULT_MV_CLASS0_FR_PROBS, DEFAULT_MV_CLASS0_HP_PROB, DEFAULT_MV_FR_PROBS, DEFAULT_MV_HP_PROB,
+    DEFAULT_MV_JOINT_PROBS, DEFAULT_MV_SIGN_PROB, DEFAULT_PARTITION_PROBS, DEFAULT_SINGLE_REF_PROB,
+    DEFAULT_SKIP_PROB, DEFAULT_TX_PROBS, DEFAULT_UV_MODE_PROBS, DEFAULT_Y_MODE_PROBS,
+};
 
 /// One frame context: every adaptive probability table (section 10.5's
-/// "x" for each "default_x").
+/// `x` for each `default_x`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Probs {
     /// `[maxTxSize][ctx][node]`; row 0 unused.
@@ -64,7 +75,7 @@ impl Default for Probs {
 }
 
 impl Probs {
-    /// load_probs( ctx ): everything but tx_probs and skip_prob (7.1.2).
+    /// `load_probs( ctx )`: everything but `tx_probs` and `skip_prob` (7.1.2).
     pub(crate) fn load_except_tx_skip(&mut self, from: &Probs) {
         let tx = self.tx;
         let skip = self.skip;
@@ -73,7 +84,7 @@ impl Probs {
         self.skip = skip;
     }
 
-    /// load_probs2( ctx ): tx_probs and skip_prob only.
+    /// `load_probs2( ctx )`: `tx_probs` and `skip_prob` only.
     pub(crate) fn load_tx_skip(&mut self, from: &Probs) {
         self.tx = from.tx;
         self.skip = from.skip;
@@ -161,21 +172,21 @@ impl Counts {
 const COUNT_SAT: u32 = 20;
 const MAX_UPDATE_FACTOR: u32 = 128;
 
-/// merge_prob (8.4.1).
+/// `merge_prob` (8.4.1).
 fn merge_prob(pre_prob: u8, ct0: u32, ct1: u32, count_sat: u32, max_update_factor: u32) -> u8 {
     let den = ct0 + ct1;
     let prob = if den == 0 {
         128
     } else {
-        ((ct0 as u64 * 256 + (den as u64 >> 1)) / den as u64).clamp(1, 255) as u32
+        ((u64::from(ct0) * 256 + (u64::from(den) >> 1)) / u64::from(den)).clamp(1, 255) as u32
     };
     let count = den.min(count_sat);
     let factor = max_update_factor * count / count_sat;
-    let v = pre_prob as u32 * (256 - factor) + prob * factor;
+    let v = u32::from(pre_prob) * (256 - factor) + prob * factor;
     ((v + 128) >> 8) as u8
 }
 
-/// merge_probs (8.4.2): adapts `probs` along `tree` from node `i`.
+/// `merge_probs` (8.4.2): adapts `probs` along `tree` from node `i`.
 fn merge_probs(
     tree: &[i8],
     i: usize,
@@ -204,12 +215,12 @@ fn adapt_probs(tree: &[i8], probs: &mut [u8], counts: &[u32]) {
     merge_probs(tree, 0, probs, counts, COUNT_SAT, MAX_UPDATE_FACTOR);
 }
 
-fn adapt_prob(prob: &mut u8, counts: &[u32; 2]) {
+fn adapt_prob(prob: &mut u8, counts: [u32; 2]) {
     *prob = merge_prob(*prob, counts[0], counts[1], COUNT_SAT, MAX_UPDATE_FACTOR);
 }
 
-/// adapt_coef_probs (8.4.3). `probs` holds the pre-frame probabilities
-/// (load_probs has been done).
+/// `adapt_coef_probs` (8.4.3). `probs` holds the pre-frame probabilities
+/// (`load_probs` has been done).
 pub(crate) fn adapt_coef_probs(
     probs: &mut Probs,
     counts: &Counts,
@@ -253,7 +264,7 @@ pub(crate) fn adapt_coef_probs(
     }
 }
 
-/// adapt_noncoef_probs (8.4.4).
+/// `adapt_noncoef_probs` (8.4.4).
 pub(crate) fn adapt_noncoef_probs(
     probs: &mut Probs,
     counts: &Counts,
@@ -262,17 +273,17 @@ pub(crate) fn adapt_noncoef_probs(
     allow_hp: bool,
 ) {
     for i in 0..4 {
-        adapt_prob(&mut probs.is_inter[i], &counts.is_inter[i]);
+        adapt_prob(&mut probs.is_inter[i], counts.is_inter[i]);
     }
     for i in 0..5 {
-        adapt_prob(&mut probs.comp_mode[i], &counts.comp_mode[i]);
+        adapt_prob(&mut probs.comp_mode[i], counts.comp_mode[i]);
     }
     for i in 0..5 {
-        adapt_prob(&mut probs.comp_ref[i], &counts.comp_ref[i]);
+        adapt_prob(&mut probs.comp_ref[i], counts.comp_ref[i]);
     }
     for i in 0..5 {
         for j in 0..2 {
-            adapt_prob(&mut probs.single_ref[i][j], &counts.single_ref[i][j]);
+            adapt_prob(&mut probs.single_ref[i][j], counts.single_ref[i][j]);
         }
     }
     for i in 0..7 {
@@ -300,7 +311,7 @@ pub(crate) fn adapt_noncoef_probs(
         );
     }
     for i in 0..3 {
-        adapt_prob(&mut probs.skip[i], &counts.skip[i]);
+        adapt_prob(&mut probs.skip[i], counts.skip[i]);
     }
     if interp_switchable {
         for i in 0..4 {
@@ -320,11 +331,11 @@ pub(crate) fn adapt_noncoef_probs(
     }
     adapt_probs(&MV_JOINT_TREE, &mut probs.mv_joint, &counts.mv_joint);
     for i in 0..2 {
-        adapt_prob(&mut probs.mv_sign[i], &counts.mv_sign[i]);
+        adapt_prob(&mut probs.mv_sign[i], counts.mv_sign[i]);
         adapt_probs(&MV_CLASS_TREE, &mut probs.mv_class[i], &counts.mv_class[i]);
-        adapt_prob(&mut probs.mv_class0_bit[i], &counts.mv_class0_bit[i]);
+        adapt_prob(&mut probs.mv_class0_bit[i], counts.mv_class0_bit[i]);
         for j in 0..10 {
-            adapt_prob(&mut probs.mv_bits[i][j], &counts.mv_bits[i][j]);
+            adapt_prob(&mut probs.mv_bits[i][j], counts.mv_bits[i][j]);
         }
         for j in 0..2 {
             adapt_probs(
@@ -335,8 +346,8 @@ pub(crate) fn adapt_noncoef_probs(
         }
         adapt_probs(&MV_FR_TREE, &mut probs.mv_fr[i], &counts.mv_fr[i]);
         if allow_hp {
-            adapt_prob(&mut probs.mv_class0_hp[i], &counts.mv_class0_hp[i]);
-            adapt_prob(&mut probs.mv_hp[i], &counts.mv_hp[i]);
+            adapt_prob(&mut probs.mv_class0_hp[i], counts.mv_class0_hp[i]);
+            adapt_prob(&mut probs.mv_hp[i], counts.mv_hp[i]);
         }
     }
 }
@@ -364,7 +375,7 @@ mod tests {
         let mut p = [90u8];
         adapt_probs(&BINARY_TREE, &mut p, &[13, 4]);
         let mut q = 90u8;
-        adapt_prob(&mut q, &[13, 4]);
+        adapt_prob(&mut q, [13, 4]);
         assert_eq!(p[0], q);
     }
 }

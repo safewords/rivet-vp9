@@ -70,7 +70,7 @@ pub(crate) fn h_scaled_scalar(
         let t = &f[(p & 15) as usize];
         let mut sum = 0;
         for k in 0..8 {
-            sum += t[k] * src[base + k] as i32;
+            sum += t[k] * i32::from(src[base + k]);
         }
         *o = ((sum + 64) >> 7).clamp(0, max) as u16;
     }
@@ -130,7 +130,7 @@ pub(crate) fn h_pass_scalar(
         for c in 0..w {
             let mut sum = 0;
             for t in 0..8 {
-                sum += f[t] as i32 * s[c + t] as i32;
+                sum += i32::from(f[t]) * i32::from(s[c + t]);
             }
             d[c] = ((sum + 64) >> 7).clamp(0, max) as u16;
         }
@@ -155,7 +155,7 @@ pub(crate) fn v_pass_scalar(
         for c in 0..w {
             let mut sum = 0;
             for t in 0..8 {
-                sum += f[t] as i32 * src[(r + t) * src_stride + c] as i32;
+                sum += i32::from(f[t]) * i32::from(src[(r + t) * src_stride + c]);
             }
             d[c] = ((sum + 64) >> 7).clamp(0, max) as u16;
         }
@@ -427,7 +427,7 @@ mod tests {
                     let sy = ((y >> 4) + rr as i32 - 3).clamp(0, last.1) as usize;
                     let sx = ((p >> 4) + t as i32 - 3).clamp(0, last.0) as usize;
                     s += SUBPEL_FILTERS[filter as usize][(p & 15) as usize][t]
-                        * d[sy * stride + sx] as i32;
+                        * i32::from(d[sy * stride + sx]);
                 }
                 inter[rr * w + c] = ((s + 64) >> 7).clamp(0, max);
             }
@@ -498,7 +498,7 @@ mod tests {
                     if i % 97 == 0 {
                         max as u16
                     } else {
-                        rng.range(0, max as i64) as u16
+                        rng.range(0, i64::from(max)) as u16
                     }
                 })
                 .collect();
@@ -565,8 +565,8 @@ mod tests {
 
     #[test]
     fn filters_sum_to_128() {
-        for f in SUBPEL_FILTERS.iter() {
-            for phase in f.iter() {
+        for f in &SUBPEL_FILTERS {
+            for phase in f {
                 assert_eq!(phase.iter().sum::<i32>(), 128);
             }
         }
